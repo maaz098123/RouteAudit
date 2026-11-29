@@ -7,6 +7,7 @@ Run it:   python -m pytest tests
 
 import os
 import sqlite3
+import tempfile
 
 import httpx
 import pytest
@@ -15,7 +16,11 @@ os.environ.setdefault("ROUTER_API_KEY", "test-key")  # main.py refuses to start 
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from proxy import db, main  # noqa: E402
+from proxy import db  # noqa: E402
+
+# main.py runs init_db() on import: point it at a throwaway file, never the real routeaudit.db.
+db.DB_PATH = os.path.join(tempfile.mkdtemp(), "import.db")
+from proxy import main  # noqa: E402
 from proxy.mini_router import CHEAP_MODEL, STRONG_MODEL, choose_model  # noqa: E402
 
 
@@ -85,6 +90,40 @@ def test_bad_request_body_returns_400(client, raw):
     r = client.post("/v1/chat/completions", content=raw, headers={"content-type": "application/json"})
     assert r.status_code == 400
     assert logged_rows() == []  # nothing was sent upstream, so nothing to log
+
+
+def test_task_headers_are_logged(client, monkeypatch):
+    fake_router(monkeypatch, httpx.Response(200, json={"model": "m"}))
+    client.post("/v1/chat/completions", json=BODY, headers={"x-task-id": "t1", "x-attempt": "2"})
+    client.post("/v1/chat/completions", json=BODY, headers={"x-task-id": "t1", "x-attempt": "nope"})
+    client.post("/v1/chat/completions", json=BODY)
+    with sqlite3.connect(db.DB_PATH) as conn:
+        rows = conn.execute("SELECT task_id, attempt FROM calls ORDER BY id").fetchall()
+    assert rows == [("t1", 2), ("t1", None), (None, None)]  # a bad x-attempt never breaks the call
+
+
+def test_outcome_endpoint(client, monkeypatch):
+    fake_router(monkeypatch, httpx.Response(200, json={"model": "m"}))
+    client.post("/v1/chat/completions", json=BODY, headers={"x-task-id": "t1"})
+
+    assert client.post("/routeaudit/tasks/unknown/outcome", json={"outcome": "success"}).status_code == 404
+    assert client.post("/routeaudit/tasks/t1/outcome", json={"outcome": "great"}).status_code == 422
+    assert client.post("/routeaudit/tasks/t1/outcome", json={"outcome": "failed"}).status_code == 200
+    assert client.post("/routeaudit/tasks/t1/outcome", json={"outcome": "success"}).status_code == 200
+    with sqlite3.connect(db.DB_PATH) as conn:
+        assert conn.execute("SELECT task_id, outcome FROM task_outcomes").fetchall() == [("t1", "success")]
+
+
+def test_old_database_gets_new_columns_without_losing_rows(tmp_path, monkeypatch):
+    path = str(tmp_path / "old.db")
+    with sqlite3.connect(path) as conn:  # the schema before task_id/attempt existed
+        conn.execute("CREATE TABLE calls (id INTEGER PRIMARY KEY, timestamp TEXT NOT NULL, router TEXT NOT NULL)")
+        conn.execute("INSERT INTO calls (timestamp, router) VALUES ('2026-11-17', 'openrouter')")
+    monkeypatch.setattr(db, "DB_PATH", path)
+    db.init_db()
+    db.init_db()  # running twice must be harmless
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT router, task_id, attempt FROM calls").fetchall() == [("openrouter", None, None)]
 
 
 @pytest.mark.parametrize("messages", [

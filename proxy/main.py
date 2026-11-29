@@ -16,13 +16,15 @@ import json
 import os
 import time
 from datetime import datetime
+from typing import Literal
 
 import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel
 
-from proxy.db import init_db, save_call
+from proxy.db import init_db, save_call, save_outcome
 from proxy.mini_router import AUTO_MODEL_NAME, choose_model
 
 # ---------------------------------------------------------------------------
@@ -51,6 +53,27 @@ def make_prompt_hash(messages) -> str:
     """Short fingerprint of the conversation. Same question twice -> same hash -> retry."""
     text = json.dumps(messages, sort_keys=True)
     return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def parse_attempt(value):
+    """x-attempt header -> positive int, or None. A bad value must not break the app's call."""
+    try:
+        attempt = int(value)
+    except (TypeError, ValueError):
+        return None
+    return attempt if attempt > 0 else None
+
+
+class TaskOutcome(BaseModel):
+    outcome: Literal["success", "failed", "abandoned"]
+
+
+@app.post("/routeaudit/tasks/{task_id}/outcome")
+async def task_outcome(task_id: str, body: TaskOutcome):
+    """The app reports how a task ended, so cost per task can count successes, failures and abandons."""
+    if not save_outcome(task_id, body.outcome):
+        return JSONResponse({"error": {"message": f"No calls logged for task '{task_id}'."}}, status_code=404)
+    return {"task_id": task_id, "outcome": body.outcome}
 
 
 # ---------------------------------------------------------------------------
@@ -105,14 +128,17 @@ async def chat_completions(request: Request):
         error = info.get("error")
         error_message = error.get("message") if isinstance(error, dict) else str(error)
 
-    # The app can send a session ID in a header so we can group conversation turns.
+    # The app can send IDs in headers so we can group calls. We never guess the grouping.
     session_id = request.headers.get("x-session-id")
+    task_id = request.headers.get("x-task-id") or None
 
     # Save the call (column design by Maaz).
     save_call({
         "timestamp": datetime.now().isoformat(),
         "router": ROUTER_NAME,
         "session_id": session_id,
+        "task_id": task_id,
+        "attempt": parse_attempt(request.headers.get("x-attempt")),
         "requested_model": requested_model,
         "model_used": info.get("model"),
         "status_code": status_code,
