@@ -20,7 +20,7 @@ from datetime import datetime
 import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from proxy.db import init_db, save_call
 from proxy.mini_router import AUTO_MODEL_NAME, choose_model
@@ -59,7 +59,12 @@ def make_prompt_hash(messages) -> str:
 
 @app.post("/v1/chat/completions")
 async def chat_completions(request: Request):
-    body = await request.json()
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": {"message": "Request body must be valid JSON."}}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": {"message": "Request body must be a JSON object."}}, status_code=400)
 
     # Remember what the app asked for, before our mini router changes it.
     requested_model = body.get("model")
@@ -76,18 +81,29 @@ async def chat_completions(request: Request):
 
     # Written by Maaz: forward the request, timed.
     url = ROUTER_BASE_URL + "/chat/completions"
+    # Failed calls must still be logged: they are part of the real cost of a task.
+    response = data = error_message = None
     start = time.time()
-    async with httpx.AsyncClient() as client:
-        response = await client.post(url, json=body, headers=headers, timeout=60)
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.post(url, json=body, headers=headers, timeout=60)
+        status_code = response.status_code
+        data = response.json()
+    except httpx.TimeoutException:
+        status_code, error_message = 504, "Router timed out after 60s"
+    except httpx.HTTPError as exc:
+        status_code, error_message = 502, f"Could not reach router: {type(exc).__name__}"
+    except ValueError:  # router answered, but not with JSON (e.g. an HTML error page)
+        error_message = f"Non-JSON response from router: {response.text[:200]}"
     duration_ms = int((time.time() - start) * 1000)
 
-    data = response.json()
-    usage = data.get("usage") or {}
+    info = data if isinstance(data, dict) else {}
+    usage = info.get("usage") or {}
 
     # Only failed calls have an "error" section.
-    error_message = None
-    if response.status_code != 200:
-        error_message = (data.get("error") or {}).get("message")
+    if status_code != 200 and error_message is None:
+        error = info.get("error")
+        error_message = error.get("message") if isinstance(error, dict) else str(error)
 
     # The app can send a session ID in a header so we can group conversation turns.
     session_id = request.headers.get("x-session-id")
@@ -98,8 +114,8 @@ async def chat_completions(request: Request):
         "router": ROUTER_NAME,
         "session_id": session_id,
         "requested_model": requested_model,
-        "model_used": data.get("model"),
-        "status_code": response.status_code,
+        "model_used": info.get("model"),
+        "status_code": status_code,
         "duration_ms": duration_ms,
         "prompt_tokens": usage.get("prompt_tokens"),
         "completion_tokens": usage.get("completion_tokens"),
@@ -108,9 +124,14 @@ async def chat_completions(request: Request):
         "cost_usd": usage.get("cost"),
         "prompt_hash": make_prompt_hash(body.get("messages")),
         "request_body": json.dumps(body),
-        "response_body": json.dumps(data),
+        "response_body": json.dumps(data) if data is not None else (response.text if response else None),
         "error_message": error_message,
     })
 
     # Send the router's answer back to the app, unchanged.
-    return JSONResponse(content=data, status_code=response.status_code)
+    if response is None:  # router never answered
+        return JSONResponse({"error": {"message": error_message}}, status_code=status_code)
+    if data is None:  # non-JSON answer: pass the raw bytes through
+        return Response(content=response.content, status_code=status_code,
+                        media_type=response.headers.get("content-type"))
+    return JSONResponse(content=data, status_code=status_code)

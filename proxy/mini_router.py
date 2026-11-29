@@ -19,11 +19,21 @@ STRONG_MODEL = "nvidia/nemotron-3.5-lightning:free"
 HARD_WORDS = ["summarise", "summarize", "explain", "compare", "why"]
 
 
+def _last_text(messages) -> str:
+    """Text of the newest message. "" if there is none (empty list, tool call with content=None)."""
+    if not isinstance(messages, list) or not messages or not isinstance(messages[-1], dict):
+        return ""
+    content = messages[-1].get("content")
+    if isinstance(content, list):  # multimodal: [{"type": "text", "text": "..."}, {"type": "image_url", ...}]
+        content = " ".join(str(p.get("text", "")) for p in content if isinstance(p, dict))
+    return content if isinstance(content, str) else ""
+
+
 def choose_model(messages: list) -> str:
     """
     Look at the LATEST user question and return CHEAP_MODEL or STRONG_MODEL.
     """
-    last_question = messages[-1]["content"].lower()   # the newest message, in lowercase
+    last_question = _last_text(messages).lower()   # the newest message, in lowercase
 
     # Routing rule: long questions or "hard" words go to the strong model.
     is_long = len(last_question) > 40
