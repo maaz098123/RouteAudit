@@ -12,7 +12,7 @@ PROXY_URL = "http://localhost:8001/v1/chat/completions"
 
 payload = {
     # A free model on OpenRouter. Change it if this one is unavailable.
-    "model": "dots-studio/dots-3-note-preview:free",
+    "model": "liquid/lfm-3-1.7b:free",
     "messages": [{"role": "user", "content": "Say hello in exactly five words."}],
 }
 

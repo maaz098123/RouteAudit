@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Literal
 
@@ -40,7 +41,15 @@ ROUTER_NAME = os.getenv("ROUTER_NAME", "openrouter")
 if not ROUTER_API_KEY:
     raise RuntimeError("ROUTER_API_KEY is missing. Put it in your .env file.")
 
-app = FastAPI(title="RouteAudit proxy")
+@asynccontextmanager
+async def lifespan(app):
+    # One shared client: creating one per request costs ~0.4s (it reloads SSL certificates).
+    app.state.http = httpx.AsyncClient()
+    yield
+    await app.state.http.aclose()
+
+
+app = FastAPI(title="RouteAudit proxy", lifespan=lifespan)
 init_db()  # creates routeaudit.db and the calls table on first run
 
 
@@ -108,8 +117,7 @@ async def chat_completions(request: Request):
     response = data = error_message = None
     start = time.time()
     try:
-        async with httpx.AsyncClient() as client:
-            response = await client.post(url, json=body, headers=headers, timeout=60)
+        response = await request.app.state.http.post(url, json=body, headers=headers, timeout=60)
         status_code = response.status_code
         data = response.json()
     except httpx.TimeoutException:

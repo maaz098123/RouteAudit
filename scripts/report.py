@@ -39,6 +39,24 @@ def find_cache_breaks(turns):
     return breaks
 
 
+def session_cache_breaks(conn):
+    """{session_id: find_cache_breaks(...)} for every session, using only successful calls, oldest first."""
+    result = {}
+    for (session_id,) in conn.execute(
+        "SELECT DISTINCT session_id FROM calls WHERE session_id IS NOT NULL"
+    ).fetchall():
+        turns = conn.execute(
+            """
+            SELECT model_used, cached_tokens FROM calls
+            WHERE session_id = ? AND status_code = 200
+            ORDER BY id ASC
+            """,
+            (session_id,),
+        ).fetchall()
+        result[session_id] = find_cache_breaks(turns)
+    return result
+
+
 def task_costs(conn):
     """
     Cost per task, three ways (problem doc 2.2b). Only calls sent with an x-task-id count.
@@ -146,12 +164,8 @@ def main():
         print("No calls in the database yet. Run scripts/test_call.py or multi_turn.py first.")
         return
 
-    session_ids = [
-        row[0]
-        for row in conn.execute(
-            "SELECT DISTINCT session_id FROM calls WHERE session_id IS NOT NULL"
-        )
-    ]
+    breaks_by_session = session_cache_breaks(conn)
+    session_ids = list(breaks_by_session)
 
     # --- Cache breaks across every session ------------------------------------
     sessions_with_breaks = 0
@@ -160,17 +174,7 @@ def main():
     total_extra_cost = 0.0
     by_switch = defaultdict(lambda: {"count": 0, "tokens": 0, "cost": 0.0})
 
-    for session_id in session_ids:
-        turns = conn.execute(
-            """
-            SELECT model_used, cached_tokens FROM calls
-            WHERE session_id = ? AND status_code = 200
-            ORDER BY id ASC
-            """,
-            (session_id,),
-        ).fetchall()
-
-        breaks = find_cache_breaks(turns)
+    for breaks in breaks_by_session.values():
         if breaks:
             sessions_with_breaks += 1
         for _turn, prev_model, model, tokens_lost, extra_cost in breaks:

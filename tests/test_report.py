@@ -4,16 +4,12 @@ Cost per task, three ways. Uses a temp DB, so routeaudit.db is untouched.
 Run it:   python -m pytest tests
 """
 
-import os
 import sqlite3
-import sys
 
 import pytest
+from report import task_costs
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))  # report.py imports pricing
-
-from proxy import db  # noqa: E402
-from report import task_costs  # noqa: E402
+from proxy import db
 
 
 @pytest.fixture

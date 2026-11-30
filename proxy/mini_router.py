@@ -11,8 +11,9 @@ through - and that is exactly what causes cache breaks.
 
 AUTO_MODEL_NAME = "routeaudit/auto"
 
-# Two free models you've already used.
-CHEAP_MODEL = "dots-studio/dots-3-note-preview:free"
+# Two free OpenRouter models (checked 30 Nov 2026). Free models get retired: if one stops
+# working, `python -m pytest tests/test_live.py` (with ROUTEAUDIT_LIVE=1) will say so.
+CHEAP_MODEL = "liquid/lfm-3-1.7b:free"
 STRONG_MODEL = "nvidia/nemotron-3.5-lightning:free"
 
 # Words that suggest a harder task.

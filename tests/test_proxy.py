@@ -5,30 +5,13 @@ The router is faked (no network) and the DB is a temp file, so routeaudit.db is 
 Run it:   python -m pytest tests
 """
 
-import os
 import sqlite3
-import tempfile
 
 import httpx
 import pytest
 
-os.environ.setdefault("ROUTER_API_KEY", "test-key")  # main.py refuses to start without one
-
-from fastapi.testclient import TestClient  # noqa: E402
-
-from proxy import db  # noqa: E402
-
-# main.py runs init_db() on import: point it at a throwaway file, never the real routeaudit.db.
-db.DB_PATH = os.path.join(tempfile.mkdtemp(), "import.db")
-from proxy import main  # noqa: E402
-from proxy.mini_router import CHEAP_MODEL, STRONG_MODEL, choose_model  # noqa: E402
-
-
-@pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "test.db"))
-    db.init_db()
-    return TestClient(main.app)
+from proxy import db
+from proxy.mini_router import CHEAP_MODEL, STRONG_MODEL, choose_model
 
 
 def fake_router(monkeypatch, result):

@@ -1,0 +1,112 @@
+"""
+Real-world checks: the REAL proxy against the REAL router in .env (OpenRouter by default).
+
+They answer "does RouteAudit work on a live gateway, not just on our fake one?":
+real usage fields, real error responses, real caching, and the report on real data.
+
+Skipped unless ROUTEAUDIT_LIVE=1. Uses the free models from proxy/mini_router.py, sends only
+dummy prompts, and logs to a temp database (routeaudit.db is untouched). Free models can be
+rate-limited or taken offline; those cases SKIP with the router's message instead of failing.
+
+PowerShell:
+    $env:ROUTEAUDIT_LIVE = "1"; python -m pytest tests/test_live.py -v -s; Remove-Item Env:ROUTEAUDIT_LIVE
+"""
+
+import json
+import os
+import sqlite3
+import uuid
+
+import pytest
+import report
+from dotenv import dotenv_values
+
+from proxy import db, main
+from proxy.mini_router import AUTO_MODEL_NAME, CHEAP_MODEL
+
+pytestmark = pytest.mark.skipif(os.getenv("ROUTEAUDIT_LIVE") != "1", reason="live test: set ROUTEAUDIT_LIVE=1")
+
+ENV_FILE = os.path.join(os.path.dirname(__file__), "..", ".env")
+
+
+@pytest.fixture
+def live(client, monkeypatch):
+    key = dotenv_values(ENV_FILE).get("ROUTER_API_KEY")
+    if not key:
+        pytest.skip("no ROUTER_API_KEY in .env")
+    monkeypatch.setattr(main, "ROUTER_API_KEY", key)  # conftest gave the app a dummy key
+    return client
+
+
+def send(live, model, messages, headers=None):
+    r = live.post("/v1/chat/completions", json={"model": model, "messages": messages}, headers=headers or {})
+    if r.status_code == 429:
+        pytest.skip(f"router rate-limited us: {r.text[:200]}")
+    if r.status_code == 404 and model != "routeaudit/does-not-exist":
+        pytest.skip(f"model unavailable on the router right now: {r.text[:200]}")
+    return r
+
+
+def rows(columns):
+    with sqlite3.connect(db.DB_PATH) as conn:
+        return conn.execute(f"SELECT {columns} FROM calls ORDER BY id").fetchall()
+
+
+def test_live_call_is_logged_with_real_usage(live):
+    r = send(live, CHEAP_MODEL, [{"role": "user", "content": "Say hello in exactly five words."}])
+    assert r.status_code == 200, r.text
+    assert r.json()["choices"][0]["message"]["content"]  # the app gets the real answer back
+
+    [(model_used, status, prompt, completion, duration, body)] = rows(
+        "model_used, status_code, prompt_tokens, completion_tokens, duration_ms, response_body")
+    print(f"\nlive call: model {model_used}, prompt {prompt}, completion {completion}, {duration} ms")
+    assert status == 200
+    assert model_used                    # the router reported which model answered
+    assert prompt > 0 and completion > 0  # real usage fields were parsed
+    assert duration > 0
+    assert json.loads(body) == r.json()  # logged exactly what the app received
+
+
+def test_live_router_error_is_passed_through_and_logged(live):
+    r = send(live, "routeaudit/does-not-exist", [{"role": "user", "content": "hi"}])
+    assert 400 <= r.status_code < 500, r.text
+    [(status, error)] = rows("status_code, error_message")
+    print(f"\nlive error: {status} {error}")
+    assert status == r.status_code       # the router's real status, not a proxy crash
+    assert error                         # and its real error message
+
+
+def test_live_multi_turn_routing_cache_and_report(live):
+    """The README's experiment, end to end: mini router, real caching, real report on real data."""
+    system = ("You are a helpful assistant for a small online bookshop. Answer in one sentence. "
+              + "Store policy: orders ship within two business days, returns are accepted within "
+                "thirty days with a receipt, and gift wrapping is free on request. " * 60)
+    questions = ["How long does shipping take?", "Can I return a book after three weeks?",
+                 "Is gift wrapping extra?", "Summarise the three policies in one line."]
+    task_id = f"live-{uuid.uuid4().hex[:8]}"
+    headers = {"x-session-id": task_id, "x-task-id": task_id, "x-attempt": "1"}
+    messages = [{"role": "system", "content": system}]
+    for question in questions:
+        messages.append({"role": "user", "content": question})
+        r = send(live, AUTO_MODEL_NAME, messages, headers)
+        assert r.status_code == 200, r.text
+        messages.append({"role": "assistant", "content": r.json()["choices"][0]["message"]["content"]})
+    assert live.post(f"/routeaudit/tasks/{task_id}/outcome", json={"outcome": "success"}).status_code == 200
+
+    turns = rows("model_used, cached_tokens, prompt_tokens, cost_usd")
+    for i, (model, cached, prompt, cost) in enumerate(turns, 1):
+        print(f"\n  turn {i}: {model} | prompt {prompt} | cached {cached} | ${cost}")
+    assert len(turns) == 4
+    assert turns[2][0] != turns[3][0], "mini router should switch model on the 'Summarise' turn"
+
+    conn = sqlite3.connect(db.DB_PATH)
+    breaks = report.session_cache_breaks(conn)[task_id]
+    cached_before, cached_after = (turns[2][1] or 0), (turns[3][1] or 0)
+    if cached_before == 0:
+        print("  provider reported no cached tokens before the switch, so there was no cache to break")
+    assert len(breaks) == (1 if cached_after < cached_before else 0)  # detector agrees with real data
+    print(f"  cache breaks detected: {breaks}")
+
+    costs = report.task_costs(conn)
+    assert costs["counts"]["success"] == 1 and costs["attempts"] == 1 and costs["untracked_calls"] == 0
+    print(f"  cost per successful task: ${costs['cost_per_successful_task']}")
