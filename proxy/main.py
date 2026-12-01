@@ -103,6 +103,9 @@ def log_call(request, body, requested_model, status_code, duration_ms, info, res
         "session_id": request.headers.get("x-session-id"),
         "task_id": request.headers.get("x-task-id") or None,
         "attempt": parse_attempt(request.headers.get("x-attempt")),
+        "task_type": request.headers.get("x-task-type") or None,
+        # Shadow sampling may replay this request on another model unless the app opts out.
+        "replay_allowed": 0 if (request.headers.get("x-routeaudit-replay") or "").lower() == "deny" else 1,
         "requested_model": requested_model,
         "model_used": info.get("model"),
         "status_code": status_code,

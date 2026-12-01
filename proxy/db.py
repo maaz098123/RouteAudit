@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS calls (
     session_id         TEXT,               -- groups the turns of one conversation
     task_id            TEXT,               -- x-task-id header: groups the calls of one task
     attempt            INTEGER,            -- x-attempt header: 1, 2, ... (retries of the task)
+    task_type          TEXT,               -- x-task-type header: groups quality results, e.g. "triage"
+    replay_allowed     INTEGER,            -- 0 if the app sent x-routeaudit-replay: deny
     caller_id          TEXT,               -- which app/user sent it
     requested_model    TEXT,               -- what the app asked for, e.g. openrouter/auto
     model_used         TEXT,               -- what the router actually picked
@@ -46,8 +48,24 @@ CREATE TABLE IF NOT EXISTS task_outcomes (
 );
 """
 
+# Shadow sampling results (scripts/shadow.py), one row per call it has looked at.
+# Written by the offline side only; the proxy never touches it. See docs/ARCHITECTURE.md.
+CREATE_SHADOW_TABLE = """
+CREATE TABLE IF NOT EXISTS shadow_results (
+    call_id          INTEGER PRIMARY KEY,   -- calls.id
+    status           TEXT NOT NULL CHECK (status IN ('scored', 'failed', 'excluded')),
+    reason           TEXT,                  -- why excluded, or the error if failed
+    reference_model  TEXT,                  -- model the reference provider says answered
+    reference_answer TEXT,
+    scorer           TEXT,                  -- json_valid | exact_match | judge
+    verdict          TEXT CHECK (verdict IN ('as_good', 'better', 'worse', 'uncertain')),
+    audit_cost_usd   REAL,                  -- replay + judge spend for this call
+    created_at       TEXT NOT NULL
+);
+"""
+
 # Columns added after the first version. Databases created before them get them via ALTER TABLE.
-ADDED_COLUMNS = {"task_id": "TEXT", "attempt": "INTEGER"}
+ADDED_COLUMNS = {"task_id": "TEXT", "attempt": "INTEGER", "task_type": "TEXT", "replay_allowed": "INTEGER"}
 
 
 _open = None  # (path, connection): reused, because opening one per write costs ~9 ms
@@ -79,6 +97,7 @@ def init_db():
     with connect() as conn:
         conn.execute(CREATE_CALLS_TABLE)
         conn.execute(CREATE_OUTCOMES_TABLE)
+        conn.execute(CREATE_SHADOW_TABLE)
         existing = {row[1] for row in conn.execute("PRAGMA table_info(calls)")}
         for name, sql_type in ADDED_COLUMNS.items():
             if name not in existing:

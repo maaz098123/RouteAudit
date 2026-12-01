@@ -109,6 +109,36 @@ def test_live_streaming_is_audited(live):
     assert model_used and prompt and completion and error is None  # OpenRouter sends usage in the last chunk
 
 
+def test_live_shadow_sampling_end_to_end(live):
+    """Real calls through the proxy, then real replays on a reference model and a real judge."""
+    import httpx
+    import shadow
+    from report import shadow_quality
+
+    from proxy.mini_router import STRONG_MODEL
+
+    questions = ["What is 17 + 25? Reply with the number only.",
+                 "What is the capital of Japan? Reply with one word.",
+                 "Write one sentence about why the sky looks blue."]
+    for q in questions:
+        r = send(live, CHEAP_MODEL, [{"role": "user", "content": q}], {"x-task-type": "live-check"})
+        assert r.status_code == 200, r.text
+    endpoint = (main.ROUTER_BASE_URL, main.ROUTER_API_KEY)
+    with httpx.Client() as http:
+        summary = shadow.run(http, STRONG_MODEL, STRONG_MODEL, endpoint, endpoint, rate=1.0)
+    print(f"\nlive shadow run: {summary}")
+    with sqlite3.connect(db.DB_PATH) as conn:
+        for row in conn.execute("SELECT call_id, status, scorer, verdict, reason FROM shadow_results"):
+            print(f"  {row}")
+        quality = shadow_quality(conn)
+        calls_after = conn.execute("SELECT COUNT(*) FROM calls").fetchone()[0]
+    if summary["scored"] == 0:
+        pytest.skip(f"no replay succeeded (free models are rate-limited or busy): {summary}")
+    assert summary["scored"] + summary["failed"] == 3
+    assert calls_after == 3                                   # replays were not logged as app calls
+    assert quality["groups"][0]["task_type"] == "live-check"
+
+
 def test_live_multi_turn_routing_cache_and_report(live):
     """The README's experiment, end to end: mini router, real caching, real report on real data."""
     system = ("You are a helpful assistant for a small online bookshop. Answer in one sentence. "

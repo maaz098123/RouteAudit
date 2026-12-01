@@ -8,6 +8,7 @@ Run it from inside the routeaudit/ folder:
     python scripts/report.py
 """
 
+import math
 import sqlite3
 from collections import defaultdict
 
@@ -141,6 +142,80 @@ def print_task_costs(t):
     print(f"  Calls without a task id {t['untracked_calls']}   (measured one by one, not in this section)")
 
 
+def wilson(k, n, z=1.96):
+    """95% Wilson score interval for k successes out of n. Honest at small n, unlike k/n +- error."""
+    if n == 0:
+        return 0.0, 1.0
+    p = k / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return max(0.0, centre - half), min(1.0, centre + half)
+
+
+def shadow_quality(conn, min_n=30):
+    """
+    Shadow sampling results (scripts/shadow.py), per task type and model actually used.
+    As-good rate = (as_good + better) / decided verdicts; "uncertain" ones are counted apart.
+    Fewer than min_n decided verdicts -> no rate, just "unknown". None if shadow.py never ran.
+    """
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "shadow_results" not in tables:
+        return None
+
+    coverage = {"calls": conn.execute("SELECT COUNT(*) FROM calls").fetchone()[0], "excluded": {}}
+    for status, reason, count in conn.execute(
+            "SELECT status, reason, COUNT(*) FROM shadow_results GROUP BY status, reason"):
+        if status == "excluded":
+            coverage["excluded"][reason] = count
+        else:
+            coverage[status] = coverage.get(status, 0) + count
+    coverage["audit_spend"] = conn.execute(
+        "SELECT COALESCE(SUM(audit_cost_usd), 0) FROM shadow_results").fetchone()[0]
+
+    groups = defaultdict(lambda: {"as_good": 0, "better": 0, "worse": 0, "uncertain": 0})
+    for task_type, model, verdict, count in conn.execute(
+        """SELECT COALESCE(c.task_type, '(no task type)'), COALESCE(c.model_used, 'UNKNOWN'), s.verdict, COUNT(*)
+           FROM shadow_results s JOIN calls c ON c.id = s.call_id
+           WHERE s.status = 'scored' GROUP BY 1, 2, 3"""):
+        groups[(task_type, model)][verdict] += count
+
+    results = []
+    for (task_type, model), v in sorted(groups.items()):
+        decided = v["as_good"] + v["better"] + v["worse"]
+        good = v["as_good"] + v["better"]
+        low, high = wilson(good, decided)
+        results.append({
+            "task_type": task_type, "model": model, "decided": decided, "uncertain": v["uncertain"],
+            "worse": v["worse"], "as_good_rate": good / decided if decided else None,
+            "low": low, "high": high, "enough_data": decided >= min_n,
+        })
+    return {"coverage": coverage, "groups": results, "min_n": min_n}
+
+
+def print_shadow_quality(q):
+    print()
+    print("  QUALITY  (shadow sampling: routed answer vs reference model, same request)")
+    if q is None:
+        print("  No shadow results yet. Run: python scripts/shadow.py")
+        return
+    c = q["coverage"]
+    excluded = ", ".join(f"{reason} {n}" for reason, n in sorted(c["excluded"].items())) or "none"
+    print(f"  Evaluated               {c.get('scored', 0)} of {c['calls']} logged calls")
+    print(f"  Excluded from replay    {sum(c['excluded'].values())}   ({excluded})")
+    if c.get("failed"):
+        print(f"  Replay failed           {c['failed']}   (retried on the next run)")
+    print(f"  Audit spend             ${c['audit_spend']:.6f}   (replay + judge, not in app spend)")
+    for g in q["groups"]:
+        print(f"  {g['task_type']} | {g['model']}")
+        if not g["enough_data"]:
+            print(f"      unknown: {g['decided']} verdict(s), need {q['min_n']} for a rate "
+                  f"({g['worse']} worse, {g['uncertain']} uncertain)")
+            continue
+        print(f"      as good as reference {g['as_good_rate']:.0%}  (95% CI {g['low']:.0%} to {g['high']:.0%}, "
+              f"n={g['decided']}, {g['worse']} worse, {g['uncertain']} uncertain)")
+    print("  The reference model is a baseline, not the truth. Single-step replays; see docs/ARCHITECTURE.md.")
+
+
 def main():
     conn = sqlite3.connect(DB_PATH)
 
@@ -212,6 +287,7 @@ def main():
             print(f"      {s['count']} break(s), {s['tokens']} tokens lost, ${s['cost']:.6f} extra")
 
     print_task_costs(task_costs(conn))
+    print_shadow_quality(shadow_quality(conn))
     print(line)
 
 
