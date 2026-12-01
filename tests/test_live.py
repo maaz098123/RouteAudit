@@ -76,6 +76,39 @@ def test_live_router_error_is_passed_through_and_logged(live):
     assert error                         # and its real error message
 
 
+def test_live_real_router_reports_which_model_answered(live):
+    """openrouter/free is a real router: RouteAudit must log the model it chose, never the alias."""
+    r = send(live, "openrouter/free", [{"role": "user", "content": "Reply with the word ok."}])
+    assert r.status_code == 200, r.text
+    [(requested, used)] = rows("requested_model, model_used")
+    print(f"\nreal router: asked for {requested}, answered by {used}")
+    assert requested == "openrouter/free"
+    assert used == r.json()["model"] and used != "openrouter/free"
+
+
+STREAM_BODY = {"model": CHEAP_MODEL, "stream": True,
+               "messages": [{"role": "user", "content": "Count from 1 to 10, one number per line."}]}
+
+
+def test_live_streaming_app_still_gets_its_answer(live):
+    r = live.post("/v1/chat/completions", json=STREAM_BODY)
+    if r.status_code in (404, 429):
+        pytest.skip(f"router: {r.text[:200]}")
+    assert r.status_code == 200
+    assert r.text.count("data:") > 1  # the app receives the stream chunks
+
+
+def test_live_streaming_is_audited(live):
+    r = live.post("/v1/chat/completions", json=STREAM_BODY)
+    if r.status_code in (404, 429):
+        pytest.skip(f"router: {r.text[:200]}")
+    assert r.status_code == 200
+    [(model_used, prompt, completion, cost, error)] = rows(
+        "model_used, prompt_tokens, completion_tokens, cost_usd, error_message")
+    print(f"\nlive stream: model {model_used}, prompt {prompt}, completion {completion}, cost {cost}")
+    assert model_used and prompt and completion and error is None  # OpenRouter sends usage in the last chunk
+
+
 def test_live_multi_turn_routing_cache_and_report(live):
     """The README's experiment, end to end: mini router, real caching, real report on real data."""
     system = ("You are a helpful assistant for a small online bookshop. Answer in one sentence. "

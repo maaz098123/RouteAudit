@@ -22,7 +22,7 @@ from typing import Literal
 import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from proxy.db import init_db, save_call, save_outcome
@@ -44,7 +44,8 @@ if not ROUTER_API_KEY:
 @asynccontextmanager
 async def lifespan(app):
     # One shared client: creating one per request costs ~0.4s (it reloads SSL certificates).
-    app.state.http = httpx.AsyncClient()
+    # Keep up to 100 connections open: the default 20 makes busy traffic reconnect over and over.
+    app.state.http = httpx.AsyncClient(limits=httpx.Limits(max_connections=100, max_keepalive_connections=100))
     yield
     await app.state.http.aclose()
 
@@ -85,6 +86,82 @@ async def task_outcome(task_id: str, body: TaskOutcome):
     return {"task_id": task_id, "outcome": body.outcome}
 
 
+def log_call(request, body, requested_model, status_code, duration_ms, info, response_body, error_message):
+    """Save one call. `info` is the router's answer (or, for a stream, its model and usage)."""
+    usage = info.get("usage") or {}
+
+    # Only failed calls have an "error" section (a stream can also carry one mid-way).
+    error = info.get("error")
+    if error_message is None and (status_code != 200 or error):
+        error_message = error.get("message") if isinstance(error, dict) else str(error)
+
+    # Save the call (column design by Maaz). The app can send IDs in headers so we can
+    # group calls. We never guess the grouping.
+    save_call({
+        "timestamp": datetime.now().isoformat(),
+        "router": ROUTER_NAME,
+        "session_id": request.headers.get("x-session-id"),
+        "task_id": request.headers.get("x-task-id") or None,
+        "attempt": parse_attempt(request.headers.get("x-attempt")),
+        "requested_model": requested_model,
+        "model_used": info.get("model"),
+        "status_code": status_code,
+        "duration_ms": duration_ms,
+        "prompt_tokens": usage.get("prompt_tokens"),
+        "completion_tokens": usage.get("completion_tokens"),
+        "cached_tokens": (usage.get("prompt_tokens_details") or {}).get("cached_tokens"),
+        "reasoning_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
+        "cost_usd": usage.get("cost"),
+        "prompt_hash": make_prompt_hash(body.get("messages")),
+        "request_body": json.dumps(body),
+        "response_body": response_body,
+        "error_message": error_message,
+    })
+
+
+def parse_stream(text) -> dict:
+    """
+    Model, usage and any error from an OpenAI-style stream ("data: {...}" lines).
+    Usage comes in the last chunk; a router that sends none (OpenAI without
+    stream_options.include_usage) leaves it empty, and the report counts the call as unpriced.
+    """
+    info = {}
+    for line in text.splitlines():
+        payload = line[5:].strip() if line.startswith("data:") else ""
+        if not payload or payload == "[DONE]":
+            continue
+        try:
+            chunk = json.loads(payload)
+        except ValueError:
+            continue
+        if isinstance(chunk, dict):
+            info["model"] = info.get("model") or chunk.get("model")
+            for key in ("usage", "error"):
+                if chunk.get(key):
+                    info[key] = chunk[key]
+    return info
+
+
+async def relay(response, request, body, requested_model, start):
+    """Pass the router's stream to the app chunk by chunk, then log the whole call."""
+    chunks, error_message, finished = [], None, False
+    try:
+        async for chunk in response.aiter_raw():
+            chunks.append(chunk)
+            yield chunk
+        finished = True
+    except httpx.HTTPError as exc:  # headers are already sent, so the app just sees the stream end early
+        error_message = f"Stream broke off: {type(exc).__name__}"
+    finally:
+        if not finished and error_message is None:
+            error_message = "App disconnected before the stream ended"
+        text = b"".join(chunks).decode("utf-8", errors="replace")
+        # Log before any await: if the app disconnected, this task is being cancelled.
+        log_call(request, body, requested_model, 200, int((time.time() - start) * 1000),
+                 parse_stream(text), text, error_message)
+        await response.aclose()
+
+
 # ---------------------------------------------------------------------------
 # The passthrough endpoint
 # ---------------------------------------------------------------------------
@@ -113,11 +190,25 @@ async def chat_completions(request: Request):
 
     # Written by Maaz: forward the request, timed.
     url = ROUTER_BASE_URL + "/chat/completions"
+    http = request.app.state.http
     # Failed calls must still be logged: they are part of the real cost of a task.
     response = data = error_message = None
     start = time.time()
     try:
-        response = await request.app.state.http.post(url, json=body, headers=headers, timeout=60)
+        if body.get("stream") is True:
+            response = await http.send(http.build_request("POST", url, json=body, headers=headers, timeout=60),
+                                       stream=True)
+            if response.status_code == 200 and "text/event-stream" in response.headers.get("content-type", ""):
+                return StreamingResponse(
+                    relay(response, request, body, requested_model, start),
+                    media_type=response.headers["content-type"],
+                )
+            try:  # not a stream (usually an error answer): read it and handle it like any other
+                await response.aread()
+            finally:
+                await response.aclose()
+        else:
+            response = await http.post(url, json=body, headers=headers, timeout=60)
         status_code = response.status_code
         data = response.json()
     except httpx.TimeoutException:
@@ -129,38 +220,8 @@ async def chat_completions(request: Request):
     duration_ms = int((time.time() - start) * 1000)
 
     info = data if isinstance(data, dict) else {}
-    usage = info.get("usage") or {}
-
-    # Only failed calls have an "error" section.
-    if status_code != 200 and error_message is None:
-        error = info.get("error")
-        error_message = error.get("message") if isinstance(error, dict) else str(error)
-
-    # The app can send IDs in headers so we can group calls. We never guess the grouping.
-    session_id = request.headers.get("x-session-id")
-    task_id = request.headers.get("x-task-id") or None
-
-    # Save the call (column design by Maaz).
-    save_call({
-        "timestamp": datetime.now().isoformat(),
-        "router": ROUTER_NAME,
-        "session_id": session_id,
-        "task_id": task_id,
-        "attempt": parse_attempt(request.headers.get("x-attempt")),
-        "requested_model": requested_model,
-        "model_used": info.get("model"),
-        "status_code": status_code,
-        "duration_ms": duration_ms,
-        "prompt_tokens": usage.get("prompt_tokens"),
-        "completion_tokens": usage.get("completion_tokens"),
-        "cached_tokens": (usage.get("prompt_tokens_details") or {}).get("cached_tokens"),
-        "reasoning_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
-        "cost_usd": usage.get("cost"),
-        "prompt_hash": make_prompt_hash(body.get("messages")),
-        "request_body": json.dumps(body),
-        "response_body": json.dumps(data) if data is not None else (response.text if response else None),
-        "error_message": error_message,
-    })
+    log_call(request, body, requested_model, status_code, duration_ms, info,
+             json.dumps(data) if data is not None else (response.text if response else None), error_message)
 
     # Send the router's answer back to the app, unchanged.
     if response is None:  # router never answered

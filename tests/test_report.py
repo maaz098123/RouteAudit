@@ -64,6 +64,12 @@ def test_no_tasks_gives_none_not_zero(conn):
     assert t["cost_per_successful_task"] is None and t["cost_per_attempt"] is None
 
 
+def test_router_alias_is_never_priced_negative(monkeypatch):
+    import pricing
+    monkeypatch.setattr(pricing, "_prices", {"openrouter/auto": {"prompt": "-1", "completion": "-1"}})
+    assert pricing.get_price("openrouter/auto") == {"prompt": 0.0, "completion": 0.0, "cache_read": 0.0}
+
+
 def test_old_database_without_task_columns(tmp_path):
     old = sqlite3.connect(str(tmp_path / "old.db"))
     old.execute("CREATE TABLE calls (id INTEGER PRIMARY KEY)")

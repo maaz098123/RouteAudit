@@ -43,9 +43,10 @@ def get_price(model_id: str) -> dict:
 
     def to_float(value):
         try:
-            return float(value)
+            number = float(value)
         except (TypeError, ValueError):
             return 0.0
+        return number if number >= 0 else 0.0  # "-1" = variable price (router aliases like openrouter/auto)
 
     prompt = to_float(pricing.get("prompt"))
     cache_read = pricing.get("input_cache_read")
