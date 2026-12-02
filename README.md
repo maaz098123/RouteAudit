@@ -196,7 +196,24 @@ python scripts/shadow.py --rate 1 --max 300 --max-usd 2.00
 python scripts/report.py
 ```
 
-Set `REFERENCE_MODEL` (and ideally a strong `JUDGE_MODEL`) in `.env` first. Both `--max-usd` caps stop a run before it spends more. Free models are fine for a dry run, but they're rate-limited, often overloaded and capped per day, so a real finding needs a small paid budget.
+Set `REFERENCE_MODEL` (and ideally a strong `JUDGE_MODEL`) in `.env` first. Both `--max-usd` caps stop a run before it spends more.
+
+**Doing it for free.** OpenRouter's free models cost nothing, but they have a daily request limit, and a strong free model is sometimes overloaded. So spread the audit over several days:
+- In `.env`, use the strongest free model as reference and judge, e.g. `REFERENCE_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free` (check the current list at https://openrouter.ai/models).
+- Start with one cheap free model instead of a router. That makes the clearest first finding ("is a small model safe for ticket triage?"), and about 40 tasks are enough for a verdict on triage.
+- Each day, send a small batch and continue where you stopped. The workload prints the next `--offset`:
+
+```powershell
+python scripts/workload.py --model liquid/lfm-3-1.7b:free --tasks 15 --offset 0
+```
+```powershell
+python scripts/shadow.py --rate 1 --max 15
+```
+```powershell
+python scripts/report.py
+```
+
+Replays that fail because of the daily limit or an overloaded model are retried automatically the next time you run `shadow.py`. Each task uses roughly 2–3 free requests: the app call, any retry, the replay, and for reply drafts the judge.
 
 ### Delayed quality signals
 

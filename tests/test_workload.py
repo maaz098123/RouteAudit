@@ -55,6 +55,14 @@ def test_tasks_are_repeatable_and_never_look_sensitive():
         assert not shadow.EMAIL.search(ticket) and not shadow.LONG_NUMBER.search(ticket)
 
 
+def test_offset_continues_the_same_ticket_sequence():
+    # day 1: tickets 0..39, day 2: --offset 40 --tasks 40 -> exactly tickets 40..79, no repeats
+    day1 = wl.make_tasks(0 + 40)[0:]
+    day2 = wl.make_tasks(40 + 40)[40:]
+    assert day1 + day2 == wl.make_tasks(80)
+    assert not {t[0] for t in day1} & {t[0] for t in day2}
+
+
 def test_app_behaviour_through_the_proxy(client, monkeypatch):
     tasks = wl.make_tasks(60)
     fake_router(monkeypatch, tasks, misroute_every=5, garbage_every=7)
