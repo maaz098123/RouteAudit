@@ -185,6 +185,13 @@ New columns are added by `init_db()` with `ALTER TABLE`, so existing databases k
 
 **Statistics.** Per task type × model actually used: as-good rate = (`as_good` + `better`) / decided verdicts, with a **95% Wilson interval**. Below 30 decided verdicts the result is **unknown**: 19 of 20 gives 76% to 99%, too wide to call anything safe. `uncertain` verdicts are shown separately. The report also states "evaluated X of Y calls" and the exclusions by reason. Paired comparisons on the same request mean the router's selection bias (easy requests going to cheap models) can't inflate the rate.
 
+**Safe to route cheap** (doc feature 5, `safe_to_route()` in `report.py`). The bar is `1 − SAFE_TOLERANCE`, set in `.env` before you look at results.
+- **safe:** the Wilson interval's low end clears the bar, even when every `uncertain` verdict counts as worse.
+- **risky:** the interval's high end is below the bar, with `uncertain` verdicts left out.
+- **unknown:** anything else, including fewer than 30 verdicts.
+
+Because each side uses the harder assumption, uncertain verdicts can never tip the call either way.
+
 **Cost control.** `--max` caps replays per run, and `--max-usd` stops the run once replay + judge spend reaches the limit. Audit spend is reported apart from app spend.
 
 **Configuration** (`.env` or flags): `REFERENCE_MODEL` (required), `JUDGE_MODEL` (default: the reference). Both use `ROUTER_BASE_URL` / `ROUTER_API_KEY` unless `REFERENCE_BASE_URL` / `REFERENCE_API_KEY` or `JUDGE_BASE_URL` / `JUDGE_API_KEY` are set.

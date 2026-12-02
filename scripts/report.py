@@ -9,9 +9,11 @@ Run it from inside the routeaudit/ folder:
 """
 
 import math
+import os
 import sqlite3
 from collections import defaultdict
 
+from dotenv import load_dotenv
 from pricing import get_price
 
 DB_PATH = "routeaudit.db"
@@ -152,7 +154,25 @@ def wilson(k, n, z=1.96):
     return max(0.0, centre - half), min(1.0, centre + half)
 
 
-def shadow_quality(conn, min_n=30):
+def safe_to_route(good, decided, uncertain, enough_data, tolerance):
+    """
+    Problem doc feature 5. "safe" / "risky" / "unknown" for routing this task type to this model,
+    against a tolerance chosen in advance (as-good rate must be at least 1 - tolerance).
+    Conservative both ways, so "uncertain" verdicts can never tip the call:
+      safe:  even counting every uncertain verdict as worse, the interval's LOW end clears the bar
+      risky: even ignoring uncertain verdicts, the interval's HIGH end is below the bar
+    """
+    bar = 1 - tolerance
+    if not enough_data:
+        return "unknown"
+    if wilson(good, decided + uncertain)[0] >= bar:
+        return "safe"
+    if wilson(good, decided)[1] < bar:
+        return "risky"
+    return "unknown"
+
+
+def shadow_quality(conn, min_n=30, tolerance=0.05):
     """
     Shadow sampling results (scripts/shadow.py), per task type and model actually used.
     As-good rate = (as_good + better) / decided verdicts; "uncertain" ones are counted apart.
@@ -188,8 +208,9 @@ def shadow_quality(conn, min_n=30):
             "task_type": task_type, "model": model, "decided": decided, "uncertain": v["uncertain"],
             "worse": v["worse"], "as_good_rate": good / decided if decided else None,
             "low": low, "high": high, "enough_data": decided >= min_n,
+            "safety": safe_to_route(good, decided, v["uncertain"], decided >= min_n, tolerance),
         })
-    return {"coverage": coverage, "groups": results, "min_n": min_n}
+    return {"coverage": coverage, "groups": results, "min_n": min_n, "tolerance": tolerance}
 
 
 def print_shadow_quality(q):
@@ -205,19 +226,28 @@ def print_shadow_quality(q):
     if c.get("failed"):
         print(f"  Replay failed           {c['failed']}   (retried on the next run)")
     print(f"  Audit spend             ${c['audit_spend']:.6f}   (replay + judge, not in app spend)")
+    advice = {"safe": "SAFE to route here", "risky": "RISKY: pin this task type to a stronger model",
+              "unknown": "UNKNOWN: not enough evidence either way"}
     for g in q["groups"]:
         print(f"  {g['task_type']} | {g['model']}")
         if not g["enough_data"]:
             print(f"      unknown: {g['decided']} verdict(s), need {q['min_n']} for a rate "
                   f"({g['worse']} worse, {g['uncertain']} uncertain)")
-            continue
-        print(f"      as good as reference {g['as_good_rate']:.0%}  (95% CI {g['low']:.0%} to {g['high']:.0%}, "
-              f"n={g['decided']}, {g['worse']} worse, {g['uncertain']} uncertain)")
+        else:
+            print(f"      as good as reference {g['as_good_rate']:.0%}  (95% CI {g['low']:.0%} to {g['high']:.0%}, "
+                  f"n={g['decided']}, {g['worse']} worse, {g['uncertain']} uncertain)")
+        print(f"      {advice[g['safety']]}")
+    print(f"  Safe means the 95% CI stays at or above {1 - q['tolerance']:.0%} as good "
+          f"(SAFE_TOLERANCE={q['tolerance']}, set before looking at results).")
     print("  The reference model is a baseline, not the truth. Single-step replays; see docs/ARCHITECTURE.md.")
 
 
 def main():
+    load_dotenv()  # SAFE_TOLERANCE
     conn = sqlite3.connect(DB_PATH)
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'calls'").fetchone():
+        print("No calls logged yet. Start the proxy and send a request through it first (README quick start).")
+        return
 
     # --- Overall numbers -------------------------------------------------------
     total_calls, failed_calls, total_cost = conn.execute(
@@ -287,7 +317,7 @@ def main():
             print(f"      {s['count']} break(s), {s['tokens']} tokens lost, ${s['cost']:.6f} extra")
 
     print_task_costs(task_costs(conn))
-    print_shadow_quality(shadow_quality(conn))
+    print_shadow_quality(shadow_quality(conn, tolerance=float(os.getenv("SAFE_TOLERANCE", "0.05"))))
     print(line)
 
 

@@ -135,6 +135,36 @@ def test_too_little_data_is_unknown(client, monkeypatch):
     run_shadow(Providers())
     [group] = quality()["groups"]
     assert not group["enough_data"]                            # 20 of 20 is not enough to call it safe
+    assert group["safety"] == "unknown"
+
+
+# --- Safe-to-route-cheap (feature 5) ------------------------------------------------------------
+
+@pytest.mark.parametrize("wrong_rate, expected", [(0.0, "safe"), (0.2, "risky")])
+def test_safe_to_route_call(client, monkeypatch, wrong_rate, expected):
+    planted_router(monkeypatch, wrong_rate=wrong_rate)
+    ask_sums(client, 200)
+    run_shadow(Providers())
+    assert quality()["groups"][0]["safety"] == expected
+
+
+def test_uncertain_verdicts_cannot_make_a_model_look_safe(client, monkeypatch):
+    planted_router(monkeypatch, wrong_rate=0.2)
+    ask_sums(client, 200)
+    run_shadow(Providers(judge="always_a"))  # every wrong answer becomes "uncertain"
+    [group] = quality()["groups"]
+    assert group["as_good_rate"] == 1.0     # among decided verdicts it looks perfect ...
+    assert group["safety"] == "unknown"     # ... but it is not called safe
+
+
+def test_safety_rule_edges():
+    from report import safe_to_route
+    assert safe_to_route(200, 200, 0, True, 0.05) == "safe"
+    assert safe_to_route(196, 200, 0, True, 0.05) == "unknown"   # 98%, but the CI dips below 95%
+    assert safe_to_route(150, 200, 0, True, 0.05) == "risky"
+    assert safe_to_route(30, 30, 0, False, 0.05) == "unknown"    # not enough data
+    assert safe_to_route(150, 200, 0, True, 0.30) == "unknown"   # 75%, but the CI (68.6%..) dips below 70%
+    assert safe_to_route(150, 200, 0, True, 0.35) == "safe"      # a looser bar (65%) chosen in advance
 
 
 # --- Architecture guardrails --------------------------------------------------------------------

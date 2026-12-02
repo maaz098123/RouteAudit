@@ -1,0 +1,8 @@
+# RouteAudit. Tested with Python 3.14 and the versions below (Dec 2026).
+fastapi>=0.115
+uvicorn>=0.30
+httpx>=0.28
+python-dotenv>=1.0
+
+# Only for running the tests
+pytest>=8
