@@ -6,12 +6,13 @@ Each test drives a realistic workload (multi-turn tasks, retries, outcomes) thro
 proxy into tests/planted_router.py, then runs the REAL report functions on the logged data
 and compares them with the fake router's own ledger (ground truth).
 
-Not covered yet: a planted QUALITY regression (worse answers). RouteAudit can't measure
-answer quality until shadow sampling exists.
+The planted QUALITY regression (worse answers) lives in tests/test_shadow.py, and the planted
+delayed-signal gap in tests/test_signals.py.
 
 Run it:   python -m pytest tests
 """
 
+import json
 import sqlite3
 
 import httpx
@@ -111,7 +112,7 @@ def test_planted_model_switch_is_detected(client, monkeypatch):
 
     assert router.switches == TASKS
     assert len(breaks) == router.switches                         # every planted switch found, nothing extra
-    assert all((turn, prev, new) == (3, MODEL_A, MODEL_B) for turn, prev, new, _, _ in breaks)
+    assert all(b[:3] + b[5:] == (3, MODEL_A, MODEL_B, "model switch") for b in breaks)
 
     detected_lost = sum(b[3] for b in breaks)
     assert detected_lost > 0
@@ -173,10 +174,8 @@ def test_failed_calls_are_logged_not_dropped(client, monkeypatch):
     assert failed == router.failures > 0
 
 
-# --- Known gap: cache breaks caused by the app, not a model switch ----------------------------
+# --- Planted app-side cache regression: a timestamp in the system prompt -----------------------
 
-@pytest.mark.xfail(strict=True, reason="Known gap: the cache-break rule only looks at model switches, "
-                   "so a changing timestamp in the system prompt goes unnoticed (README roadmap).")
 def test_timestamp_in_system_prompt_is_detected(client, monkeypatch):
     connect(monkeypatch, PlantedRouter())
     run_workload(client)
@@ -187,5 +186,24 @@ def test_timestamp_in_system_prompt_is_detected(client, monkeypatch):
     run_workload(client, timestamp_in_system_prompt=True)
     breaks, _ = audit()
 
-    assert total_cached() < clean_cached / 2   # the planted defect really did wreck the cache ...
-    assert len(breaks) > 0                     # ... but RouteAudit reports nothing
+    assert total_cached() < clean_cached / 2               # the planted defect really did wreck the cache
+    assert len(breaks) == TASKS * (TURNS - 1)               # every turn after the first, nothing extra
+    assert {b[5] for b in breaks} == {"system prompt changed"}
+    assert {b[1] for b in breaks} == {b[2] for b in breaks} == {MODEL_A}  # no model switch involved
+
+
+@pytest.mark.parametrize("prev, cur, expected", [
+    ({"messages": [{"role": "system", "content": "s"}, {"role": "user", "content": "q1"}]},
+     {"messages": [{"role": "system", "content": "s"}, {"role": "user", "content": "q1"},
+                   {"role": "assistant", "content": "a1"}, {"role": "user", "content": "q2"}]}, None),
+    ({"messages": [{"role": "system", "content": "s 12:00"}]},
+     {"messages": [{"role": "system", "content": "s 12:01"}, {"role": "user", "content": "q"}]}, "system prompt changed"),
+    ({"messages": [{"role": "user", "content": "q1"}, {"role": "user", "content": "q2"}]},
+     {"messages": [{"role": "user", "content": "q1"}, {"role": "user", "content": "edited"}]}, "message 2 changed"),
+    ({"tools": [{"name": "a"}, {"name": "b"}], "messages": []},
+     {"tools": [{"name": "b"}, {"name": "a"}], "messages": []}, "tool list changed"),
+    ({"messages": [{"role": "user", "content": "q1"}, {"role": "user", "content": "q2"}]},
+     {"messages": [{"role": "user", "content": "q1"}]}, "earlier messages removed"),
+])
+def test_prompt_change_kinds(prev, cur, expected):
+    assert report.prompt_change(json.dumps(prev), json.dumps(cur)) == expected

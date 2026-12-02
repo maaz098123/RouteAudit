@@ -1,13 +1,14 @@
 """
 RouteAudit - one-screen report across the whole database.
 
-Checks every session for cache breaks (using Maaz's rule) and prints totals,
-plus a breakdown of which model switches caused the most waste.
+Checks every session for cache breaks (model switches and prompt edits) and prints
+totals, plus which breaks caused the most waste; cost per task; shadow-sampling quality.
 
 Run it from inside the routeaudit/ folder:
     python scripts/report.py
 """
 
+import json
 import math
 import os
 import sqlite3
@@ -19,26 +20,56 @@ from pricing import get_price
 DB_PATH = "routeaudit.db"
 
 
+def prompt_change(prev_body, body):
+    """
+    What part of the previous request this one EDITED (not just appended to), or None.
+    The cache matches from the start of the prompt up to the first change, so an edit
+    anywhere before the end throws away everything after it (problem doc 1.4d).
+    """
+    try:
+        prev, cur = json.loads(prev_body or "{}"), json.loads(body or "{}")
+    except ValueError:
+        return None
+    if not isinstance(prev, dict) or not isinstance(cur, dict):
+        return None
+    if prev.get("tools") != cur.get("tools"):
+        return "tool list changed"
+    prev_messages, messages = prev.get("messages") or [], cur.get("messages") or []
+    for i, (a, b) in enumerate(zip(prev_messages, messages)):
+        if a != b:
+            is_system = i == 0 and isinstance(a, dict) and a.get("role") == "system"
+            return "system prompt changed" if is_system else f"message {i + 1} changed"
+    if len(messages) < len(prev_messages):
+        return "earlier messages removed"
+    return None
+
+
 def find_cache_breaks(turns):
     """
-    turns = list of (model_used, cached_tokens) for one session, oldest first.
-    Returns a list of breaks: (turn_number, prev_model, model, tokens_lost, extra_cost).
+    turns = list of (model_used, cached_tokens, prompt_tokens, request_body) for one session, oldest first.
+    Returns a list of breaks: (turn_number, prev_model, model, tokens_lost, extra_cost, cause).
 
-    Rule (written by Maaz): the model is different from the previous turn
-    AND cached tokens dropped -> cache break.
+    Two rules, both OBSERVED (the change and the loss happen together), not confirmed by a test:
+    - model switch (written by Maaz): the model differs from the previous turn AND cached tokens
+      dropped. Loss = previous cached - current cached (a lower bound).
+    - prompt change: same model, but an earlier part of the prompt was edited. Loss = up to the
+      previous prompt's size - current cached (an upper bound: cache blocks round down).
     """
     breaks = []
     for i in range(1, len(turns)):
-        prev_model, prev_cached = turns[i - 1]
-        model, cached = turns[i]
-        prev_cached = prev_cached or 0
-        cached = cached or 0
+        prev_model, prev_cached, prev_prompt, prev_body = turns[i - 1]
+        model, cached, _prompt, body = turns[i]
+        prev_cached, cached = prev_cached or 0, cached or 0
 
-        if prev_model != model and cached < prev_cached:
-            tokens_lost = prev_cached - cached
+        if prev_model != model:
+            tokens_lost, cause = (prev_cached - cached, "model switch") if cached < prev_cached else (0, None)
+        else:
+            cause = prompt_change(prev_body, body)
+            tokens_lost = max((prev_prompt or 0) - cached, 0) if cause else 0
+        if tokens_lost > 0:
             price = get_price(model)
             extra_cost = tokens_lost * (price["prompt"] - price["cache_read"])
-            breaks.append((i + 1, prev_model, model, tokens_lost, extra_cost))
+            breaks.append((i + 1, prev_model, model, tokens_lost, extra_cost, cause))
     return breaks
 
 
@@ -50,7 +81,7 @@ def session_cache_breaks(conn):
     ).fetchall():
         turns = conn.execute(
             """
-            SELECT model_used, cached_tokens FROM calls
+            SELECT model_used, cached_tokens, prompt_tokens, request_body FROM calls
             WHERE session_id = ? AND status_code = 200
             ORDER BY id ASC
             """,
@@ -242,6 +273,50 @@ def print_shadow_quality(q):
     print("  The reference model is a baseline, not the truth. Single-step replays; see docs/ARCHITECTURE.md.")
 
 
+def delayed_signals(conn, min_n=30):
+    """
+    Problem doc feature 4: later outcomes (reopened tickets, reverted commits) per task type and
+    the model that gave the task's final answer (its last successful call). Rate = tasks with at
+    least one bad signal / tasks. OBSERVATIONAL: the router chose which tasks each model got.
+    None if the app never reported a signal.
+    """
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "task_signals" not in tables or not conn.execute("SELECT 1 FROM task_signals LIMIT 1").fetchone():
+        return None
+
+    groups = []
+    for task_type, model, tasks, bad_tasks in conn.execute(
+        """WITH final AS (SELECT task_id, MAX(id) AS id FROM calls
+                          WHERE task_id IS NOT NULL AND status_code = 200 GROUP BY task_id)
+           SELECT COALESCE(c.task_type, '(no task type)'), COALESCE(c.model_used, 'UNKNOWN'), COUNT(*),
+                  SUM(EXISTS (SELECT 1 FROM task_signals s WHERE s.task_id = c.task_id AND s.bad = 1))
+           FROM final JOIN calls c ON c.id = final.id GROUP BY 1, 2 ORDER BY 1, 2"""):
+        low, high = wilson(bad_tasks, tasks)
+        groups.append({"task_type": task_type, "model": model, "tasks": tasks, "bad_tasks": bad_tasks,
+                       "rate": bad_tasks / tasks, "low": low, "high": high, "enough_data": tasks >= min_n})
+    signals = conn.execute(
+        "SELECT signal, bad, COUNT(*) FROM task_signals GROUP BY signal, bad ORDER BY 3 DESC").fetchall()
+    return {"groups": groups, "signals": signals, "min_n": min_n}
+
+
+def print_delayed_signals(d):
+    print()
+    print("  DELAYED SIGNALS  (what happened to tasks later, by the model that gave the final answer)")
+    if d is None:
+        print("  None reported yet. POST /routeaudit/tasks/<task id>/signal, see README.")
+        return
+    print("  Reported: " + ", ".join(f"{name} {n}" + ("" if bad else " (good)") for name, bad, n in d["signals"]))
+    for g in d["groups"]:
+        print(f"  {g['task_type']} | {g['model']}")
+        if not g["enough_data"]:
+            print(f"      unknown: {g['tasks']} task(s), need {d['min_n']} ({g['bad_tasks']} with a bad signal)")
+        else:
+            print(f"      bad signal on {g['rate']:.0%} of {g['tasks']} tasks  (95% CI {g['low']:.0%} to {g['high']:.0%})")
+    print("  Observational: the router chose which tasks each model got (easy ones tend to go cheap),")
+    print("  so a gap between models is a lead to check with shadow sampling, not proof routing caused it.")
+    print("  Recent tasks may not have had time to get their signals yet.")
+
+
 def main():
     load_dotenv()  # SAFE_TOLERANCE
     conn = sqlite3.connect(DB_PATH)
@@ -282,11 +357,11 @@ def main():
     for breaks in breaks_by_session.values():
         if breaks:
             sessions_with_breaks += 1
-        for _turn, prev_model, model, tokens_lost, extra_cost in breaks:
+        for _turn, prev_model, model, tokens_lost, extra_cost, cause in breaks:
             total_breaks += 1
             total_tokens_lost += tokens_lost
             total_extra_cost += extra_cost
-            switch = by_switch[(prev_model, model)]
+            switch = by_switch[(prev_model, model, cause)]
             switch["count"] += 1
             switch["tokens"] += tokens_lost
             switch["cost"] += extra_cost
@@ -310,14 +385,19 @@ def main():
 
     if by_switch:
         print()
-        print("  WORST MODEL SWITCHES (by extra cost)")
+        print("  WORST CACHE BREAKS (by extra cost; observed together, not confirmed by a test)")
         ranked = sorted(by_switch.items(), key=lambda item: item[1]["cost"], reverse=True)
-        for (prev_model, model), s in ranked:
-            print(f"  {prev_model} -> {model}")
-            print(f"      {s['count']} break(s), {s['tokens']} tokens lost, ${s['cost']:.6f} extra")
+        for (prev_model, model, cause), s in ranked:
+            if cause == "model switch":
+                print(f"  model switch: {prev_model} -> {model}")
+                print(f"      {s['count']} break(s), {s['tokens']} tokens lost, ${s['cost']:.6f} extra")
+            else:
+                print(f"  {cause} ({model})")
+                print(f"      {s['count']} break(s), up to {s['tokens']} tokens lost, up to ${s['cost']:.6f} extra")
 
     print_task_costs(task_costs(conn))
     print_shadow_quality(shadow_quality(conn, tolerance=float(os.getenv("SAFE_TOLERANCE", "0.05"))))
+    print_delayed_signals(delayed_signals(conn))
     print(line)
 
 

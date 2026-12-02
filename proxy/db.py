@@ -48,6 +48,18 @@ CREATE TABLE IF NOT EXISTS task_outcomes (
 );
 """
 
+# Things that happen to a task LATER (problem doc feature 4), reported by the app:
+# "ticket_reopened", "commit_reverted", ... A task can get several.
+CREATE_SIGNALS_TABLE = """
+CREATE TABLE IF NOT EXISTS task_signals (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id      TEXT NOT NULL,
+    signal       TEXT NOT NULL,
+    bad          INTEGER NOT NULL,   -- 1 = a sign the answer was worse (reopened), 0 = a good sign
+    reported_at  TEXT NOT NULL
+);
+"""
+
 # Shadow sampling results (scripts/shadow.py), one row per call it has looked at.
 # Written by the offline side only; the proxy never touches it. See docs/ARCHITECTURE.md.
 CREATE_SHADOW_TABLE = """
@@ -98,6 +110,7 @@ def init_db():
         conn.execute(CREATE_CALLS_TABLE)
         conn.execute(CREATE_OUTCOMES_TABLE)
         conn.execute(CREATE_SHADOW_TABLE)
+        conn.execute(CREATE_SIGNALS_TABLE)
         existing = {row[1] for row in conn.execute("PRAGMA table_info(calls)")}
         for name, sql_type in ADDED_COLUMNS.items():
             if name not in existing:
@@ -113,6 +126,18 @@ def save_outcome(task_id: str, outcome: str) -> bool:
         conn.execute(
             "INSERT OR REPLACE INTO task_outcomes (task_id, outcome, reported_at) VALUES (?, ?, ?)",
             (task_id, outcome, datetime.now().isoformat()),
+        )
+    return True
+
+
+def save_signal(task_id: str, signal: str, bad: bool) -> bool:
+    """Record something that happened to a task later. False if no calls were logged for it."""
+    with connect() as conn:
+        if not conn.execute("SELECT 1 FROM calls WHERE task_id = ? LIMIT 1", (task_id,)).fetchone():
+            return False
+        conn.execute(
+            "INSERT INTO task_signals (task_id, signal, bad, reported_at) VALUES (?, ?, ?, ?)",
+            (task_id, signal, int(bad), datetime.now().isoformat()),
         )
     return True
 

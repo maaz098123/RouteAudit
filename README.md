@@ -32,7 +32,7 @@ AI startups and agent builders spending $10k–$50k+/month on LLM calls who swit
 | **Usage sanity check** | Flags usage numbers that can't be true (e.g. reasoning tokens > completion tokens) | ✅ Working |
 | **Quality delta** | Is the router's answer as good as a reference model's? Shadow sampling replays a sample of requests, compares the answers and reports the rate with a 95% confidence interval | ✅ Working |
 | **Cost per task** | Spend per attempt, per finished task and per successful task, retries and failed tasks included | ✅ Working |
-| **Delayed quality signal** | User retries traced back to the routing decision that caused them | 🔜 Planned |
+| **Delayed quality signal** | Later outcomes (reopened ticket, reverted commit) tied to the model that gave the final answer | ✅ Working |
 
 ## How it works
 
@@ -51,7 +51,10 @@ your app  ──►  RouteAudit proxy  ──►  router (OpenRouter / Tokenless
 1. **Proxy** (`proxy/main.py`): an OpenAI-compatible endpoint (`POST /v1/chat/completions`). It forwards each request unchanged and returns the router's answer unchanged, so the app doesn't notice it's there.
 2. **Logging** (`proxy/db.py`): every call is saved with the requested model, the model the router actually picked, token counts (including cached and reasoning tokens), cost, latency and a session ID.
 3. **Detectors** (`scripts/`): read the log and find problems.
-   - **Cache-break rule:** if the model changed from the previous turn **and** cached tokens dropped, it's a cache break. Tokens lost = previous cached − current cached.
+   - **Cache-break rules:**
+     - **Model switch:** the model changed from the previous turn **and** cached tokens dropped. Tokens lost = previous cached − current cached (a lower bound).
+     - **Prompt change:** same model, but an earlier part of the prompt was edited instead of only added to (a timestamp in the system prompt, an edited earlier message, a reordered tool list). Tokens lost = *up to* the previous prompt's size − current cached (an upper bound).
+     - Both are reported as *observed* (the change and the loss happened together), not confirmed by a controlled test.
    - **Cost:** tokens lost × (normal input price − cached input price), using live prices from OpenRouter's public models API.
 4. **Mini router** (`proxy/mini_router.py`): a tiny router for testing. Send `"model": "routeaudit/auto"` and the proxy picks a cheap or strong model per turn, the same way real routers do.
 
@@ -169,6 +172,27 @@ Each task type then gets a call: **SAFE** to route to that model, **RISKY** (pin
 
 **Privacy:** sampled requests are sent to the reference and judge providers. Keep the rate small, and mark calls that must never leave your system with `x-routeaudit-replay: deny`.
 
+**Can you trust the judge?** Check it against your own judgement on a sample:
+
+```bash
+python scripts/judge_agreement.py export --n 50 --out judge_sample.csv
+# open judge_sample.csv and put A, B or SAME in the your_pick column, then:
+python scripts/judge_agreement.py score judge_sample.csv
+```
+
+The file hides the judge's verdict and puts the routed answer on side A or B at random, so neither can sway you. The score step reports how often you and the judge agreed (with a 95% interval) and Cohen's kappa. Below about 0.4, don't rely on the judge's verdicts for that workload. The CSV holds real prompts from your traffic; it is git-ignored, so don't share it.
+
+### Delayed quality signals
+
+Some problems only show up later: a support ticket gets reopened, a commit gets reverted. When that happens, tell RouteAudit, days later if needed:
+
+```bash
+curl -X POST http://localhost:8001/routeaudit/tasks/<task id>/signal \
+     -H "Content-Type: application/json" -d '{"signal": "ticket_reopened"}'
+```
+
+Use `"bad": false` for a good sign, e.g. `{"signal": "customer_thanked", "bad": false}`. The report credits each task to the model that gave its final answer, and shows per task type and model the share of tasks that got a bad signal, with a 95% interval ("unknown" below 30 tasks). This is **observational**: the router chose which tasks each model got, so a gap between models is a lead to check with shadow sampling, not proof that routing caused it.
+
 ### Cost per task
 
 RouteAudit never guesses which calls belong together. To measure cost per task, the app tells it:
@@ -198,7 +222,7 @@ python -m pytest tests            # offline: fake routers, temp database, ~20 s
 | None (clean router) | Report no cache breaks, no retries, no failures | ✅ stays quiet |
 | Model switch mid-conversation | Find every switch, nothing extra | ✅ 20 of 20 found |
 | 15% of calls fail at random, app retries | Attempts, outcomes and spend match the router's ledger; cost per successful task goes up | ✅ exact match, cost per successful task ×1.16 |
-| Timestamp in the system prompt | Notice the lost cache | ❌ **known gap**: the rule only looks at model switches (marked `xfail`) |
+| Timestamp in the system prompt | Notice the lost cache | ✅ 60 of 60 found, all "system prompt changed" |
 
 The tests were also checked the other way round: with the detector deliberately broken, or failed calls deliberately dropped, they fail.
 
@@ -252,13 +276,13 @@ Limits these tests found, which are not fixed yet:
 - [ ] Option to store only a sample of full request/response bodies, to keep the log small
 - [x] Timeout and error handling, so the proxy never hangs on a slow router
 - [x] Safe-to-route-cheap report per task type
-- [ ] Delayed quality signal: attach later outcomes (reopened ticket, reverted commit) to the model that answered
+- [x] Delayed quality signal: attach later outcomes (reopened ticket, reverted commit) to the model that answered
 - [x] Cost per task, including retries and failed tasks
 - [ ] Tell "this switch broke the cache" apart from "this model never caches"
-- [ ] Detect cache breaks without a model switch (timestamp or changing system prompt); a planted test already waits for it
+- [x] Detect cache breaks without a model switch (timestamp, edited system prompt or earlier message, reordered tools)
 - [x] Planted-regression tests for cache breaks and cost per task
 - [x] Quality delta via shadow sampling, with a planted quality regression test
-- [ ] Measure how often the judge agrees with human ratings
+- [x] Tooling to measure how often the judge agrees with human ratings (the labelling itself is up to you)
 - [ ] Test real routers: OpenRouter auto, Tokenless, Conifer
 - [ ] Redact API keys and sensitive content from logs
 

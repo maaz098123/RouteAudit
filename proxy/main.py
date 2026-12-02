@@ -23,9 +23,9 @@ import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from proxy.db import init_db, save_call, save_outcome
+from proxy.db import init_db, save_call, save_outcome, save_signal
 from proxy.mini_router import AUTO_MODEL_NAME, choose_model
 
 # ---------------------------------------------------------------------------
@@ -78,12 +78,25 @@ class TaskOutcome(BaseModel):
     outcome: Literal["success", "failed", "abandoned"]
 
 
-@app.post("/routeaudit/tasks/{task_id}/outcome")
+@app.post("/routeaudit/tasks/{task_id:path}/outcome")  # :path, so task ids may contain "/"
 async def task_outcome(task_id: str, body: TaskOutcome):
     """The app reports how a task ended, so cost per task can count successes, failures and abandons."""
     if not save_outcome(task_id, body.outcome):
         return JSONResponse({"error": {"message": f"No calls logged for task '{task_id}'."}}, status_code=404)
     return {"task_id": task_id, "outcome": body.outcome}
+
+
+class TaskSignal(BaseModel):
+    signal: str = Field(min_length=1, max_length=100)  # e.g. "ticket_reopened"
+    bad: bool = True                                   # False for a good sign, e.g. "customer_thanked"
+
+
+@app.post("/routeaudit/tasks/{task_id:path}/signal")  # :path, so task ids may contain "/"
+async def task_signal(task_id: str, body: TaskSignal):
+    """The app reports something that happened to a task later, days after it finished (problem doc feature 4)."""
+    if not save_signal(task_id, body.signal, body.bad):
+        return JSONResponse({"error": {"message": f"No calls logged for task '{task_id}'."}}, status_code=404)
+    return {"task_id": task_id, "signal": body.signal, "bad": body.bad}
 
 
 def log_call(request, body, requested_model, status_code, duration_ms, info, response_body, error_message):

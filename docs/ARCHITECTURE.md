@@ -11,7 +11,7 @@ RouteAudit has two sides, and they never mix:
 | **Hot path**: `proxy/` | on every app request | forward the request, pass the answer back unchanged, write one log row | call extra models, analyse, or slow the app down |
 | **Offline side**: `scripts/` | when you run it (by hand or on a schedule) | read the log, replay, score, report | sit in the app's request path |
 
-The SQLite file `routeaudit.db` is the only link between the two. The proxy writes `calls` and `task_outcomes`; the offline side reads them and writes only its own table, `shadow_results`.
+The SQLite file `routeaudit.db` is the only link between the two. The proxy writes `calls`, `task_outcomes` and `task_signals`; the offline side reads them and writes only its own table, `shadow_results`.
 
 ---
 
@@ -41,7 +41,7 @@ flowchart LR
     ROUTER -- "answer + model used + usage" --> PROXY
     PROXY -- "answer, unchanged" --> APP
     PROXY -- "1 row per call" --> DB
-    APP -- "task outcome" --> PROXY
+    APP -- "task outcome, later signals" --> PROXY
     DB --> REPORT
     DB -- "sampled requests" --> SHADOW
     SHADOW -- "replay, direct (NOT via proxy)" --> REF
@@ -76,7 +76,7 @@ sequenceDiagram
         Proxy->>DB: log row (status 502 / 504, error)
         Proxy-->>App: error
     end
-    Note over App,Proxy: later: POST /routeaudit/tasks/{id}/outcome
+    Note over App,Proxy: later: POST /routeaudit/tasks/{id}/outcome<br/>days later: POST /routeaudit/tasks/{id}/signal
 ```
 
 ## 3. Shadow sampling pipeline (`scripts/shadow.py`)
@@ -113,11 +113,13 @@ The sample is drawn first and the safety checks come second. Each safe call has 
 
 | File | Side | Responsibility |
 |---|---|---|
-| `proxy/main.py` | hot path | forward, stream, log; outcome endpoint; reads the app's headers |
+| `proxy/main.py` | hot path | forward, stream, log; outcome and signal endpoints (each just writes a row); reads the app's headers |
 | `proxy/db.py` | shared | schema, migrations, one fast WAL connection (used by both sides, each in its own process) |
 | `proxy/mini_router.py` | hot path (testing) | `routeaudit/auto`, a toy router |
 | `scripts/shadow.py` | offline | sample, filter, replay, score, store |
-| `scripts/report.py` | offline | cache breaks, cost per task, quality |
+| `scripts/report.py` | offline | cache breaks (model switches and prompt edits), cost per task, quality and safe-to-route, delayed signals |
+| `scripts/find_cache_breaks.py` | offline | cache breaks of one conversation, using report.py's rules |
+| `scripts/judge_agreement.py` | offline | export judged pairs for a person to label, then score judge-vs-human agreement |
 | `scripts/pricing.py` | offline | prices from OpenRouter |
 | `scripts/load_test.py` | offline | proxy overhead and lost-log check |
 | `tests/` | tests | fake routers with planted defects, live tests (opt-in) |
@@ -128,6 +130,7 @@ The sample is drawn first and the safety checks come second. Each safe call has 
 erDiagram
     calls ||--o| task_outcomes : "task_id"
     calls ||--o| shadow_results : "id = call_id"
+    calls ||--o{ task_signals : "task_id"
     calls {
         int id PK
         text task_id
@@ -146,6 +149,13 @@ erDiagram
         text task_id PK
         text outcome "success | failed | abandoned"
     }
+    task_signals {
+        int id PK
+        text task_id
+        text signal "e.g. ticket_reopened"
+        int bad "1 = bad sign, 0 = good sign"
+        text reported_at
+    }
     shadow_results {
         int call_id PK
         text status "scored | excluded | failed"
@@ -163,7 +173,19 @@ New columns are added by `init_db()` with `ALTER TABLE`, so existing databases k
 
 ---
 
-## 6. Shadow sampling decisions
+## 6. Cache breaks and delayed signals
+
+**Cache-break rules** (`find_cache_breaks()` in `report.py`). Consecutive successful calls of one session are compared:
+- **Model switch:** a different model and fewer cached tokens than the previous turn. Loss = previous cached − current cached, a lower bound (about 70% of the true loss in the planted test).
+- **Prompt change:** the same model, but `prompt_change()` finds that part of the previous request was *edited*, not just added to: the system prompt, an earlier message, removed messages, or a changed or reordered tool list. Loss = *up to* the previous prompt's size − current cached, an upper bound, because providers cache in blocks.
+
+Both are labelled *observed*: the change and the loss happen together, but no controlled test confirms the cause. The dollar estimate uses the model's cache price, so it is $0 for models that publish none. On live OpenRouter traffic, an edit near the start of the system prompt still left 1,024 cached tokens on one turn and none on the next. Providers don't all follow the textbook rule, which is why the reported cached counts are used instead of an assumed rule.
+
+**Delayed signals** (doc feature 4, `delayed_signals()` in `report.py`). The app posts `{"signal": "ticket_reopened", "bad": true}` to `/routeaudit/tasks/{id}/signal`, any time after the task. Task IDs may contain `/`. Each task is credited to the model of its **last successful call**, the answer the user actually got. Per task type × model, the report shows the share of tasks with at least one bad signal, with a 95% Wilson interval, and "unknown" below 30 tasks. Duplicate and good signals never count as bad. It is **observational**, because the router chose which tasks each model got; a gap is a lead to check with shadow sampling, not proof. Recent tasks may not have had time to collect signals yet.
+
+**Judge vs human** (doc 2.5, `scripts/judge_agreement.py`). `export` writes judged pairs to a CSV for a person: the judge's verdict is left out and the routed answer's side (A or B) is fixed per call by a hash, so the file needs no key and can't bias the labeller. `score` reports agreement with a 95% interval and Cohen's kappa on the pairs the judge decided, and separately how often the person found a clear winner where the judge was uncertain. The CSVs are git-ignored because they hold real traffic.
+
+## 7. Shadow sampling decisions
 
 **Where it runs.** `python scripts/shadow.py --rate 0.05 --max 100 --max-usd 1.00`. Nothing runs inside the proxy. Run it once, or on a schedule.
 
@@ -196,20 +218,20 @@ Because each side uses the harder assumption, uncertain verdicts can never tip t
 
 **Configuration** (`.env` or flags): `REFERENCE_MODEL` (required), `JUDGE_MODEL` (default: the reference). Both use `ROUTER_BASE_URL` / `ROUTER_API_KEY` unless `REFERENCE_BASE_URL` / `REFERENCE_API_KEY` or `JUDGE_BASE_URL` / `JUDGE_API_KEY` are set.
 
-## 7. Guardrails
+## 8. Guardrails
 
 - The proxy's request path has **no extra network calls**. Shadow sampling only added two header reads to it.
 - Existing tables and columns keep their meaning; old databases migrate in place.
 - Replays never appear in `calls`. A test checks this byte for byte.
 - Every test from before shadow sampling still passes.
 
-## 8. Risks and honest limits
+## 9. Risks and honest limits
 
 | Risk | Mitigation |
 |---|---|
 | Sampled app data is sent to the reference and judge providers | small default rate, opt-out header, personal-data filter, runs only when you start it |
 | Audit costs money (1 replay + up to 2 judge calls per sampled call) | `--max`, `--max-usd`, audit spend reported separately |
-| The judge is biased (position, length, self-preference) | deterministic checks first, position swap, `uncertain` on disagreement. A human-agreement check is still to do. |
+| The judge is biased (position, length, self-preference) | deterministic checks first, position swap, `uncertain` on disagreement, `judge_agreement.py` to check it against a person |
 | A weak judge marks most open-ended answers `uncertain` | seen live with a free judge model: use a strong judge for real audits |
 | The reference model is not "the truth" | reported as "as good as reference", never "correct" |
 | Model answers vary between runs, and models change | confidence intervals; replay time stored |
@@ -217,7 +239,7 @@ Because each side uses the harder assumption, uncertain verdicts can never tip t
 | `--max` takes the oldest unprocessed calls first | the sample itself is random; a capped run finishes on the next run |
 | `is_reference` compares model names exactly | a provider that reports a dated model name (e.g. `-2026-01-01`) won't match |
 
-## 9. How it is verified
+## 10. How it is verified
 
 - **Planted quality regression** (`tests/test_shadow.py`): through the real proxy, a fake router answers 20% of arithmetic questions wrong. Shadow sampling measures exactly the planted errors (48 of 200 → 76.0%, 95% CI 69.6% to 81.4%), and a clean router scores 100% with a lower bound above 95%.
 - **Biased judge**: a judge that always answers "A" produces `uncertain`, never a verdict.
@@ -225,4 +247,7 @@ Because each side uses the harder assumption, uncertain verdicts can never tip t
 - **Isolation**: the `calls` table is identical before and after a run.
 - **Idempotent, retries, budgets**: a second run pays for nothing; failed replays are retried; `--max` and `--max-usd` stop the run.
 - **The tests were checked**: with the position swap removed, the exclusions removed, or replays leaking into `calls`, the tests fail.
-- **Live** (`ROUTEAUDIT_LIVE=1`): real calls through the proxy, real replays and a real judge on OpenRouter free models.
+- **Live** (`ROUTEAUDIT_LIVE=1`): real calls through the proxy, real replays and a real judge on OpenRouter free models; a timestamp in a real system prompt is flagged as "system prompt changed".
+- **Prompt-change cache breaks**: a planted timestamp in the system prompt is found on all 60 affected turns and nothing else; each kind of edit (system prompt, earlier message, reordered tools, removed messages) has a test, and on real data the old 3 model-switch breaks are unchanged.
+- **Delayed signals**: through the real proxy, tasks reopened at a planted 30% vs 10% are counted exactly and the gap is visible, equal rates show no gap, escalated tasks go to the model that gave the final answer.
+- **Judge vs human**: the export is blind, a perfect labeller gives kappa 1, known disagreements are counted exactly, kappa matches a textbook example.

@@ -139,6 +139,25 @@ def test_live_shadow_sampling_end_to_end(live):
     assert quality["groups"][0]["task_type"] == "live-check"
 
 
+def test_live_timestamp_in_system_prompt_is_flagged(live):
+    """Same model every turn, but the system prompt starts with a changing time (problem doc 1.4d)."""
+    policy = "Store policy: orders ship within two business days and returns are accepted within 30 days. " * 60
+    session = f"live-ts-{uuid.uuid4().hex[:8]}"
+    messages = []
+    for turn, question in enumerate(["When does my order ship?", "Can I return it?", "Thanks!"], 1):
+        system = {"role": "system", "content": f"Current time: 12:00:0{turn}. " + policy}
+        messages = [system] + messages[1:] + [{"role": "user", "content": question}]
+        r = send(live, CHEAP_MODEL, messages, {"x-session-id": session})
+        assert r.status_code == 200, r.text
+        messages.append({"role": "assistant", "content": r.json()["choices"][0]["message"]["content"]})
+
+    for row in rows("model_used, prompt_tokens, cached_tokens"):
+        print(f"\n  {row}", end="")
+    breaks = report.session_cache_breaks(sqlite3.connect(db.DB_PATH))[session]
+    print(f"\n  breaks: {[(b[0], b[3], b[5]) for b in breaks]}")
+    assert [(b[0], b[5]) for b in breaks] == [(2, "system prompt changed"), (3, "system prompt changed")]
+
+
 def test_live_multi_turn_routing_cache_and_report(live):
     """The README's experiment, end to end: mini router, real caching, real report on real data."""
     system = ("You are a helpful assistant for a small online bookshop. Answer in one sentence. "

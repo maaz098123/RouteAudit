@@ -4,3 +4,4 @@ __pycache__/
 .venv/
 *.db-wal
 *.db-shm
+judge_sample*.csv
