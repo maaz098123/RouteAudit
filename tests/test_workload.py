@@ -87,6 +87,27 @@ def test_rate_limit_waits_and_retries(client, monkeypatch):
     assert waits == [2] and summary["failed_tasks"] == 0 and summary["calls"] == 4
 
 
+def test_daily_limit_stops_without_marking_tasks_failed(client, monkeypatch):
+    tasks = wl.make_tasks(10)
+    fake_router(monkeypatch, tasks)
+    real_post = httpx.AsyncClient.post
+    state = {"calls": 0}
+
+    async def quota_after_three(self, url, json=None, **kwargs):  # tasks 1-3 work, then the daily quota runs out
+        state["calls"] += 1
+        if state["calls"] > 3:
+            return httpx.Response(429, json={"error": {"message": "Rate limit exceeded: free-models-per-day."}},
+                                  request=httpx.Request("POST", url))
+        return await real_post(self, url, json=json, **kwargs)
+    monkeypatch.setattr(httpx.AsyncClient, "post", quota_after_three)
+
+    waits = []
+    summary = wl.run(client, "", "m", tasks, sleep=waits.append)
+    assert summary["tasks"] == 3 and "daily" in summary["stopped"]  # next --offset = 3: ticket 4 is not skipped
+    assert waits == []                                              # no pointless waiting and retrying
+    assert rows("SELECT COUNT(*), SUM(outcome = 'failed') FROM task_outcomes") == [(3, 0)]
+
+
 def test_spend_cap_stops_the_run(client, monkeypatch):
     tasks = wl.make_tasks(20)
     fake_router(monkeypatch, tasks, cost=0.01)

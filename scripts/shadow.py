@@ -240,6 +240,9 @@ def run(http, reference, judge, reference_endpoint, judge_endpoint, rate=0.05, m
             save(call_id, "failed", reason=f"{type(exc).__name__}: {exc}"[:300], audit_cost_usd=cost)
             summary["failed"] += 1
             summary["spent_usd"] += cost
+            if "per-day" in str(exc).lower() or "per day" in str(exc).lower():  # daily quota: the rest would fail too
+                summary["stopped"] = "the provider's daily request limit is used up; run again after it resets"
+                break
             continue
         save(call_id, "scored", reference_model=reference_model, reference_answer=reference_answer,
              scorer=scorer, verdict=verdict, audit_cost_usd=cost)

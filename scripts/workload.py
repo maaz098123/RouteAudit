@@ -99,6 +99,11 @@ def parse_category(answer):
     return words[0] if words and words[0] in CATEGORIES else None
 
 
+def is_daily_limit(text) -> bool:
+    """A per-day quota (e.g. OpenRouter's free-models-per-day), as opposed to a short per-minute limit."""
+    return "per-day" in (text or "").lower() or "per day" in (text or "").lower()
+
+
 def run(http, proxy_url, model, tasks, max_usd=0.5, max_attempts=3, sleep=time.sleep):
     """Send every task through the proxy, like an app would. Returns a summary dict."""
     stats = defaultdict(lambda: {"triage": 0, "correct": 0, "misrouted": 0, "unparseable": 0, "replies": 0})
@@ -108,7 +113,6 @@ def run(http, proxy_url, model, tasks, max_usd=0.5, max_attempts=3, sleep=time.s
         if summary["spent_usd"] >= max_usd:
             summary["stopped"] = f"reached --max-usd {max_usd}"
             break
-        summary["tasks"] += 1
         system = SYSTEM_TRIAGE if task_type == "ticket_triage" else SYSTEM_REPLY
         outcome = "failed"
         for attempt in range(1, max_attempts + 1):
@@ -119,8 +123,11 @@ def run(http, proxy_url, model, tasks, max_usd=0.5, max_attempts=3, sleep=time.s
                                                              {"role": "user", "content": ticket}]},
                           timeout=120)
             summary["calls"] += 1
-            if r.status_code == 429:  # rate limited: wait, then retry as the next attempt
-                sleep(2 ** attempt)
+            if r.status_code == 429:
+                if is_daily_limit(r.text):  # retrying today can't help: stop, leave this task unfinished
+                    summary["stopped"] = "the router's daily request limit is used up; run again after it resets"
+                    return summary
+                sleep(2 ** attempt)  # a short rate limit: wait, then retry as the next attempt
                 continue
             if r.status_code != 200:
                 continue
@@ -146,6 +153,7 @@ def run(http, proxy_url, model, tasks, max_usd=0.5, max_attempts=3, sleep=time.s
                 http.post(f"{proxy_url}/routeaudit/tasks/{task_id}/signal", json={"signal": "ticket_misrouted"})
             outcome = "success"
             break
+        summary["tasks"] += 1  # only finished tasks count, so the printed --offset never skips one
         summary["failed_tasks"] += outcome == "failed"
         http.post(f"{proxy_url}/routeaudit/tasks/{task_id}/outcome", json={"outcome": outcome})
     return summary

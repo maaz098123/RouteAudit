@@ -191,6 +191,22 @@ def test_runs_are_idempotent_and_failed_replays_are_retried(client, monkeypatch)
     assert run_shadow(again)["scored"] == 0 and again.calls == []  # nothing paid for twice
 
 
+def test_daily_limit_stops_the_run_and_retries_later(client, monkeypatch):
+    planted_router(monkeypatch, wrong_rate=0.0)
+    ask_sums(client, 10)
+
+    class OutOfQuota(Providers):
+        def post(self, url, json=None, headers=None, timeout=None):
+            self.calls.append(json["model"])
+            return httpx.Response(429, text='{"error":{"message":"Rate limit exceeded: free-models-per-day"}}',
+                                  request=httpx.Request("POST", url))
+
+    out = OutOfQuota()
+    summary = run_shadow(out)
+    assert summary["failed"] == 1 and "daily" in summary["stopped"] and len(out.calls) == 1  # stopped at once
+    assert run_shadow(Providers())["scored"] == 10              # next day: everything done, nothing lost
+
+
 def test_budget_caps_stop_the_run(client, monkeypatch):
     planted_router(monkeypatch, wrong_rate=0.0)
     ask_sums(client, 10)
