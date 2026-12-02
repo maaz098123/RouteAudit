@@ -122,6 +122,7 @@ The sample is drawn first and the safety checks come second. Each safe call has 
 | `scripts/judge_agreement.py` | offline | export judged pairs for a person to label, then score judge-vs-human agreement |
 | `scripts/pricing.py` | offline | prices from OpenRouter |
 | `scripts/load_test.py` | offline | proxy overhead and lost-log check |
+| `scripts/workload.py` | plays the app | ticket-triage traffic with known answers through the proxy: retries, outcomes, delayed signals, spend cap |
 | `tests/` | tests | fake routers with planted defects, live tests (opt-in) |
 
 ## 5. Data model

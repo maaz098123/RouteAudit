@@ -186,6 +186,9 @@ def save(call_id, status, **fields):
            f"VALUES ({', '.join('?' for _ in row)})")
     with db.connect() as conn:
         conn.execute(sql, list(row.values()))
+    # One line per call, so a slow provider doesn't make the run look stuck.
+    detail = fields.get("verdict") or (fields.get("reason") or "")[:80]
+    print(f"  call {call_id}: {status} {detail}", flush=True)
 
 
 def run(http, reference, judge, reference_endpoint, judge_endpoint, rate=0.05, max_replays=100, max_usd=1.0):

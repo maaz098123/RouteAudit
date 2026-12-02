@@ -182,6 +182,22 @@ python scripts/judge_agreement.py score judge_sample.csv
 
 The file hides the judge's verdict and puts the routed answer on side A or B at random, so neither can sway you. The score step reports how often you and the judge agreed (with a 95% interval) and Cohen's kappa. Below about 0.4, don't rely on the judge's verdicts for that workload. The CSV holds real prompts from your traffic; it is git-ignored, so don't share it.
 
+### A first real audit: the ticket-triage workload
+
+`scripts/workload.py` acts as a realistic app: customer-support tickets go through the proxy to the router.
+- **Triage tasks** have a known right category. An answer that isn't a category is retried. A valid but wrong category is reported later as a `ticket_misrouted` signal, like a reopened ticket.
+- **Reply drafts** are open-ended, so shadow sampling needs its judge for them.
+
+With the proxy running:
+
+```bash
+python scripts/workload.py --model openrouter/auto --tasks 300 --max-usd 2.00
+python scripts/shadow.py --rate 1 --max 300 --max-usd 2.00
+python scripts/report.py
+```
+
+Set `REFERENCE_MODEL` (and ideally a strong `JUDGE_MODEL`) in `.env` first. Both `--max-usd` caps stop a run before it spends more. Free models are fine for a dry run, but they're rate-limited, often overloaded and capped per day, so a real finding needs a small paid budget.
+
 ### Delayed quality signals
 
 Some problems only show up later: a support ticket gets reopened, a commit gets reverted. When that happens, tell RouteAudit, days later if needed:
