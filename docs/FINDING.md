@@ -1,0 +1,78 @@
+# Finding: is a 1.7B model safe for support-ticket work?
+
+**Status: in progress. The numbers below are interim and will change; nothing here is a conclusion yet.**
+Last updated: 4 Dec 2026, after day 2 of the audit.
+
+## The question
+
+LLM routers send easy requests to cheap models to save money. Is a small, cheap model really "as good" as a large one on customer-support work, and does the answer differ between **classifying** a ticket and **writing** a reply?
+
+## Setup
+
+| | |
+|---|---|
+| Cheap model (what the "router" sends everything to) | `liquid/lfm-3-1.7b:free` (1.7B parameters), via OpenRouter |
+| Reference model (the baseline, not "the truth") | `nvidia/nemotron-3-ultra-550b-a55b:free` (550B), via OpenRouter |
+| Judge model (for open-ended answers only) | the same 550B model |
+| Workload | `scripts/workload.py`, seed 42: generated customer-support tickets in 5 categories (billing, technical, account, shipping, refund), some with distractor words |
+| Task types | **ticket_triage** (about 80%): one-word category, the right answer known. **reply_draft** (about 20%): a 2–3 sentence reply, open-ended. |
+| Safe-to-route tolerance | 5% (`SAFE_TOLERANCE=0.05`), chosen before looking at results |
+| Cost | $0: free models only, run in small daily batches because of the free daily limit |
+| Runs | one batch per day; all calls through the RouteAudit proxy, logged in `audit/routeaudit.db` |
+
+## Method
+
+1. **The app side** (`workload.py`) sends each ticket through the RouteAudit proxy. A triage answer that isn't a category is retried. A valid but wrong category is recorded as a delayed `ticket_misrouted` signal.
+2. **Shadow sampling** (`scripts/shadow.py`, rate 100%) replays every answered call on the reference model, directly at the provider, never through the proxy.
+3. **Scoring**, deterministic first:
+   - Same answer after normalising → *as good*.
+   - Otherwise the judge compares both answers **twice with their positions swapped**. If the two orders disagree, the verdict is *uncertain*, never a guess.
+4. **Statistics:** the as-good rate with a 95% Wilson interval per task type.
+   - **SAFE** only if the interval's low end is at or above 95%, counting uncertain verdicts as worse.
+   - **RISKY** if the interval's high end is below 95%.
+   - **UNKNOWN** otherwise, including fewer than 30 verdicts.
+5. **The judge itself is checked** against a person's labels (`scripts/judge_agreement.py`, Cohen's kappa) before its verdicts are relied on.
+
+## Interim results (days 1–2: 3–4 Dec 2026, 35 finished tasks)
+
+| Task type | Verdicts | As good as reference | Worse | Uncertain | 95% CI | Call so far |
+|---|---|---|---|---|---|---|
+| ticket_triage | 27 | 27 (all exact matches) | 0 | 0 | 87.5% to 100% | UNKNOWN: needs about 73 perfect verdicts to clear the 95% bar |
+| reply_draft | 6 decided | 0 | 6 | 2 | 0% to 39% | UNKNOWN: fewer than 30 verdicts |
+
+- **Ground truth for triage:** no ticket was misrouted (0 `ticket_misrouted` signals), so all 27 were also *correct*, not just equal to the reference.
+- **Excluded from replay:** 7 calls that hit a short rate limit and were retried. They have no answer to compare.
+
+**Early signal, not a conclusion:** the small model matches the large one on classification but loses on writing replies.
+
+## Results (pending)
+
+*To fill in when the audit finishes: final table, the SAFE/RISKY/UNKNOWN call per task type, and the judge-agreement kappa.*
+
+| Task type | Verdicts | As-good rate | 95% CI | Call |
+|---|---|---|---|---|
+| ticket_triage | | | | |
+| reply_draft | | | | |
+
+Judge vs human: ___ of ___ agreed, Cohen's kappa ___.
+
+## Limits (read before quoting any number)
+
+- **Generated tickets, not real customer data.** They're realistic, but a real support queue is messier. The result holds for this workload only.
+- **The reference model is a baseline, not the truth.** "As good as reference" isn't "correct". For triage, the known right answers back it up; for replies there is no ground truth.
+- **Free models:** availability and rate limits shaped the batch sizes, and a model's behaviour can change between days.
+- **One cheap model, not a commercial router.** This measures "send everything to a 1.7B model", not a specific vendor's routing decisions.
+- **Reply-draft verdicts rest on one judge model.** They're only as trustworthy as the judge-agreement check shows.
+- **Single-turn tasks**, so prompt-cache effects don't show up in this workload.
+
+## Reproduce it
+
+```bash
+mkdir audit && cd audit
+uvicorn proxy.main:app --app-dir .. --port 8001          # terminal 1
+python ../scripts/workload.py --model liquid/lfm-3-1.7b:free --tasks 15 --offset 0   # then +15 each day
+python ../scripts/shadow.py --rate 1 --max 15
+python ../scripts/report.py
+```
+
+`.env`: `REFERENCE_MODEL` and `JUDGE_MODEL` set to `nvidia/nemotron-3-ultra-550b-a55b:free`; the rest as in `.env.example`.

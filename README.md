@@ -62,7 +62,9 @@ your app  ──►  RouteAudit proxy  ──►  router (OpenRouter / Tokenless
 
 ## Findings so far
 
-From my own test runs (free OpenRouter models, small sample, so treat these as signals, not conclusions):
+**In progress:** a free audit of a 1.7B model vs a 550B model on support-ticket work. The method, interim numbers and limits are in [docs/FINDING.md](docs/FINDING.md). The comparison with existing tools (Langfuse, Phoenix) is in [docs/WEEK0.md](docs/WEEK0.md).
+
+From my own earlier test runs (free OpenRouter models, small sample, so treat these as signals, not conclusions):
 
 **1. Per-turn routing causes cache breaks.**
 In a 4-turn conversation sharing a ~1,500-token system prompt, cached tokens went `0 → 1536 → 1536`. On turn 4, my mini router saw a "harder" question ("Summarise…"), switched to a different model, and cached tokens dropped to **0**. The routing decision looked sensible, but it threw the cache away, and the stronger model's answer was essentially the same as the cheap model's earlier answers.
