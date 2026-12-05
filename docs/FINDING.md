@@ -1,7 +1,7 @@
 # Finding: is a 1.7B model safe for support-ticket work?
 
 **Status: in progress. The numbers below are interim and will change; nothing here is a conclusion yet.**
-Last updated: 4 Dec 2026, after day 2 of the audit.
+Last updated: 5 Dec 2026, after day 3 of the audit.
 
 ## The question
 
@@ -33,17 +33,18 @@ LLM routers send easy requests to cheap models to save money. Is a small, cheap 
    - **UNKNOWN** otherwise, including fewer than 30 verdicts.
 5. **The judge itself is checked** against a person's labels (`scripts/judge_agreement.py`, Cohen's kappa) before its verdicts are relied on.
 
-## Interim results (days 1–2: 3–4 Dec 2026, 35 finished tasks)
+## Interim results (days 1–3: 3–5 Dec 2026, 50 finished tasks)
 
 | Task type | Verdicts | As good as reference | Worse | Uncertain | 95% CI | Call so far |
 |---|---|---|---|---|---|---|
-| ticket_triage | 27 | 27 (all exact matches) | 0 | 0 | 87.5% to 100% | UNKNOWN: needs about 73 perfect verdicts to clear the 95% bar |
-| reply_draft | 6 decided | 0 | 6 | 2 | 0% to 39% | UNKNOWN: fewer than 30 verdicts |
+| ticket_triage | 37 | 36 (97%) | 1 | 0 | 86.2% to 99.5% | UNKNOWN: with this one miss, SAFE at the 95% bar needs about 110 verdicts (109 good) |
+| reply_draft | 9 decided | 0 | 9 | 4 | 0% to 29.9% | UNKNOWN: fewer than 30 verdicts |
 
-- **Ground truth for triage:** no ticket was misrouted (0 `ticket_misrouted` signals), so all 27 were also *correct*, not just equal to the reference.
-- **Excluded from replay:** 7 calls that hit a short rate limit and were retried. They have no answer to compare.
+- **Two independent checks agree on the one triage miss.** Ticket `wl-42-42`, *"The coffee grinder was delivered late and damaged, I just want my money back."*, is a ticket with distractor words. The 1.7B model said **shipping**; the 550B model said **refund**, which is correct. Shadow sampling's judge marked it *worse*, and the workload's ground-truth check separately reported it as `ticket_misrouted`, the only such signal so far.
+- **Ground truth for triage:** 36 of 37 correct. The delayed-signal rate is 3% of 37 tasks (95% CI 0% to 14%).
+- **Excluded from replay:** 10 calls that hit a short rate limit and were retried. They have no answer to compare.
 
-**Early signal, not a conclusion:** the small model matches the large one on classification but loses on writing replies.
+**Early signal, not a conclusion:** the small model matches the large one on almost all classifications, and its one miss was a ticket with distractor words. It loses on every decided reply draft.
 
 ## Results (pending)
 
