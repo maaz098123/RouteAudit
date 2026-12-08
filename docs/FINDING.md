@@ -1,7 +1,7 @@
 # Finding: is a 1.7B model safe for support-ticket work?
 
 **Status: in progress. The numbers below are interim and will change; nothing here is a conclusion yet.**
-Last updated: 6 Dec 2026, after day 4 of the audit.
+Last updated: 7 Dec 2026, after day 5 of the audit.
 
 ## The question
 
@@ -33,21 +33,24 @@ LLM routers send easy requests to cheap models to save money. Is a small, cheap 
    - **UNKNOWN** otherwise, including fewer than 30 verdicts.
 5. **The judge itself is checked** against a person's labels (`scripts/judge_agreement.py`, Cohen's kappa) before its verdicts are relied on.
 
-## Interim results (days 1–4: 3–6 Dec 2026, 65 finished tasks)
+## Interim results (days 1–5: 3–7 Dec 2026, 90 finished tasks)
 
 | Task type | Verdicts | As good as reference | Worse | Uncertain | 95% CI | Call so far |
 |---|---|---|---|---|---|---|
-| ticket_triage | 48 | 47 (98%) | 1 | 0 | 89.1% to 99.6% | UNKNOWN: with this one miss, SAFE at the 95% bar needs about 110 verdicts (109 good) |
-| reply_draft | 13 decided | 1 (judged *better*) | 12 | 4 | 1.4% to 33.3% | UNKNOWN: fewer than 30 verdicts |
+| ticket_triage | 71 | 69 (97%) | 2 | 0 | 90.3% to 99.2% | UNKNOWN: with two misses, SAFE at the 95% bar needs about 142 verdicts (140 good) |
+| reply_draft | 14 decided | 1 (judged *better*) | 13 | 5 | 1.3% to 31.5% | UNKNOWN: fewer than 30 verdicts |
 
-- **Day by day, triage:** 12/12, 15/15, 9/10, 11/11 as good. The only miss is still `wl-42-42` (below).
-- **Reply drafts:** on day 4 the judge rated one 1.7B reply **better** than the 550B reply, in both answer orders. It's the first non-worse reply verdict. The other 12 decided replies were worse.
+- **The errors cluster in one kind of ticket.** Both triage misses are the same template: *"The [product] was delivered late and damaged, I just want my money back."* The ticket describes a **delivery** problem but **asks for a refund**.
+  - On that pattern the 1.7B model said **shipping** 2 times out of 7 (the correct answer, and the 550B model's, is **refund**).
+  - On the other 64 triage tickets it was **64 of 64** as good.
+  - A single average (97%) hides this.
+- **Two independent checks agree on both misses** (`wl-42-42`, `wl-42-83`): shadow sampling's judge marked each one *worse*, and the workload's ground truth separately reported each as `ticket_misrouted`. These are the only two misrouted signals.
+- **Ground truth for triage:** 69 of 71 correct. The delayed-signal rate is about 3% of 71 tasks.
+- **Reply drafts:** on day 4 the judge rated one 1.7B reply **better** than the 550B reply, in both answer orders. The other 13 decided replies were worse.
+- **Excluded from replay:** 11 calls that hit a short rate limit and were retried. They have no answer to compare.
+- **Day by day:** day 4 ran two batches on 6 Dec (tickets 50–79), and day 5 a batch of 10 (tickets 80–89). Tickets 0–89 were each sent exactly once.
 
-- **Two independent checks agree on the one triage miss.** Ticket `wl-42-42`, *"The coffee grinder was delivered late and damaged, I just want my money back."*, is a ticket with distractor words. The 1.7B model said **shipping**; the 550B model said **refund**, which is correct. Shadow sampling's judge marked it *worse*, and the workload's ground-truth check separately reported it as `ticket_misrouted`, the only such signal so far.
-- **Ground truth for triage:** 47 of 48 correct. The delayed-signal rate is 2% of 48 tasks (95% CI 0% to 11%).
-- **Excluded from replay:** 10 calls that hit a short rate limit and were retried. They have no answer to compare.
-
-**Early signal, not a conclusion:** the small model matches the large one on almost all classifications, and its one miss was a ticket with distractor words. It loses on 12 of 13 decided reply drafts.
+**Early signal, not a conclusion:** the small model matches the large one on almost every classification, but fails repeatedly on one specific kind of ticket (a delivery story with a refund request). It loses on 13 of 14 decided reply drafts.
 
 ## Results (pending)
 
