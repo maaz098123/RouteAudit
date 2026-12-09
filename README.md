@@ -215,7 +215,13 @@ python scripts/shadow.py --rate 1 --max 15
 python scripts/report.py
 ```
 
-Replays that fail because of the daily limit or an overloaded model are retried automatically the next time you run `shadow.py`. Each task uses roughly 2–3 free requests: the app call, any retry, the replay, and for reply drafts the judge.
+Replays that fail because of the daily limit or an overloaded model are retried automatically the next time you run `shadow.py`.
+
+**Only one task type needs more data?** Use `--reply-share 1` to send only reply drafts (or `0` for only triage), with a **new `--seed`** so the ticket IDs never repeat earlier ones. Reply drafts cost about 4 free requests each (the app call, the replay, and 2 judge calls), so keep the batch to about 12 a day:
+
+```powershell
+python scripts/workload.py --model liquid/lfm-3-1.7b:free --tasks 12 --seed 43 --reply-share 1 --offset 0
+``` Each task uses roughly 2–3 free requests: the app call, any retry, the replay, and for reply drafts the judge.
 
 ### Delayed quality signals
 

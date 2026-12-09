@@ -63,6 +63,13 @@ def test_offset_continues_the_same_ticket_sequence():
     assert not {t[0] for t in day1} & {t[0] for t in day2}
 
 
+def test_replies_only_run_never_repeats_the_main_tickets():
+    replies = wl.make_tasks(50, seed=43, reply_share=1.0)
+    assert {t[1] for t in replies} == {"reply_draft"}
+    assert not {t[0] for t in replies} & {t[0] for t in wl.make_tasks(500, seed=42)}
+    assert wl.make_tasks(30, seed=43, reply_share=1.0)[15:] == replies[15:30]  # --offset still works
+
+
 def test_app_behaviour_through_the_proxy(client, monkeypatch):
     tasks = wl.make_tasks(60)
     fake_router(monkeypatch, tasks, misroute_every=5, garbage_every=7)

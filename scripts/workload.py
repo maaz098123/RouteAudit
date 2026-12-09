@@ -164,6 +164,8 @@ def main():
     parser.add_argument("--model", default="openrouter/free", help="what the app asks for (e.g. a router alias)")
     parser.add_argument("--tasks", type=int, default=100)
     parser.add_argument("--seed", type=int, default=42, help="change it for a fresh set of tickets")
+    parser.add_argument("--reply-share", type=float, default=0.2,
+                        help="share of tasks that are reply drafts; 1 = replies only (use a new --seed for new ticket ids)")
     parser.add_argument("--offset", type=int, default=0,
                         help="skip the first N tickets, to continue a run on another day (same seed)")
     parser.add_argument("--max-usd", type=float, default=0.5, help="stop once router-reported spend reaches this")
@@ -175,7 +177,8 @@ def main():
             http.get(f"{args.proxy}/health", timeout=5).raise_for_status()
         except httpx.HTTPError:
             raise SystemExit(f"The RouteAudit proxy is not running at {args.proxy}. Start it first (README quick start).")
-        tasks = make_tasks(args.offset + args.tasks, args.seed)[args.offset:]  # same seed -> same tickets, same ids
+        # same seed and share -> same tickets, same ids
+        tasks = make_tasks(args.offset + args.tasks, args.seed, args.reply_share)[args.offset:]
         summary = run(http, args.proxy, args.model, tasks, args.max_usd)
 
     print(f"Sent {summary['tasks']} tasks ({summary['calls']} calls) asking for {args.model}; "
@@ -187,7 +190,8 @@ def main():
         accuracy = f"{s['correct'] / s['triage']:.0%}" if s["triage"] else "n/a"
         print(f"  {model}: triage {s['correct']}/{s['triage']} correct ({accuracy}), {s['misrouted']} misrouted, "
               f"{s['unparseable']} unusable answer(s) retried, {s['replies']} replies drafted")
-    print(f"To continue another day: --offset {args.offset + summary['tasks']} (same --seed {args.seed})")
+    print(f"To continue another day: --offset {args.offset + summary['tasks']} "
+          f"(same --seed {args.seed} --reply-share {args.reply_share:g})")
     print("Next: python scripts/shadow.py   then   python scripts/report.py")
 
 
