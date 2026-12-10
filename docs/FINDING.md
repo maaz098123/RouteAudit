@@ -1,7 +1,7 @@
 # Finding: is a 1.7B model safe for support-ticket work?
 
 **Status: in progress. The numbers below are interim and will change; nothing here is a conclusion yet.**
-Last updated: 9 Dec 2026, after day 7 of the audit.
+Last updated: 10 Dec 2026, after day 8 (the first replies-only batch) and the judge-vs-human check.
 
 ## The question
 
@@ -33,12 +33,28 @@ LLM routers send easy requests to cheap models to save money. Is a small, cheap 
    - **UNKNOWN** otherwise, including fewer than 30 verdicts.
 5. **The judge itself is checked** against a person's labels (`scripts/judge_agreement.py`, Cohen's kappa) before its verdicts are relied on.
 
-## Interim results (days 1–7: 3–9 Dec 2026, 120 finished tasks)
+## Interim results (days 1–8: 3–10 Dec 2026, 132 finished tasks)
 
 | Task type | Verdicts | As good as reference | Worse | Uncertain | 95% CI | Call so far |
 |---|---|---|---|---|---|---|
 | ticket_triage | 97 | 94 (97%: 93 as good, 1 *better*) | 3 | 0 | 91.3% to 98.9% | UNKNOWN: with three misses, SAFE at the 95% bar is out of reach on the free tier |
-| reply_draft | 17 decided | 2 (both judged *better*) | 15 | 6 | 3.3% to 34.3% | UNKNOWN: fewer than 30 verdicts |
+| reply_draft | 25 decided | 3 (all judged *better*) | 22 | 10 | 4.2% to 30.0% | UNKNOWN: fewer than 30 verdicts |
+
+- **Day 8 sent only reply drafts** (`--reply-share 1`, seed 43, tickets `wl-43-0` to `wl-43-11`), because the triage result had settled and replies still lacked verdicts. Those ticket IDs can't overlap the seed-42 tickets.
+
+### Judge vs human
+
+A person labelled a blind sample of the judged pairs (`scripts/judge_agreement.py`): no verdict shown, and the routed answer on side A or B at random.
+
+| | |
+|---|---|
+| Pairs labelled | 20 of 23 (3 skipped: the choice couldn't be read) |
+| Agreement where the judge decided | **15 of 17 (88%, 95% CI 66% to 97%)** |
+| Cohen's kappa | **0.43**: moderate, just above the 0.4 "don't rely on it" line |
+| Pairs the judge called uncertain | 3; the person saw a clear winner in all 3 |
+| The person's own verdicts | the 1.7B answer **worse in 17 of 20** pairs, better in 3 |
+
+The person and the judge agree on the main result (the small model's replies are mostly worse) and disagree on 2 individual pairs. Kappa is low relative to 88% agreement because almost every pair is "worse", and kappa discounts agreement on a dominant answer as possibly chance. The picks were taken from the answer the labeller kept in each row, and the labeller confirmed they match their choices. One labeller, so this is a first check, not a full calibration.
 
 - **The errors cluster in one kind of ticket.** All three triage misses are the same template: *"The [product] was delivered late and damaged, I just want my money back."* The ticket describes a **delivery** problem but **asks for a refund**.
   - On that pattern the 1.7B model said **shipping** 3 times out of 8. The correct answer, and the 550B model's, is **refund**.
@@ -47,11 +63,11 @@ LLM routers send easy requests to cheap models to save money. Is a small, cheap 
 - **Two independent checks agree on all three misses** (`wl-42-42`, `wl-42-83`, `wl-42-108`): shadow sampling's judge marked each one *worse*, and the workload's ground truth separately reported each as `ticket_misrouted`. These are the only three misrouted signals.
 - **The reference model was wrong once, and the audit caught it.** For `wl-42-111`, *"My order arrived fine, but the receipt charges me for express shipping I did not choose."*, the correct category is **billing**. The 1.7B model said billing, the 550B model said **shipping**, and the judge rated the small model **better**. This is why the reference is treated as a baseline, not the truth.
 - **Ground truth for triage:** 94 of 97 correct. The delayed-signal rate is 3% of 97 tasks (95% CI 1% to 9%).
-- **Reply drafts:** on days 4 and 6 the judge rated one 1.7B reply each time **better** than the 550B reply, in both answer orders. The other 15 decided replies were worse; 6 more were uncertain.
+- **Reply drafts:** the judge rated 3 of the 1.7B replies **better** than the 550B replies, in both answer orders. The other 22 decided replies were worse; 10 more were uncertain.
 - **Excluded from replay:** 11 calls that hit a short rate limit and were retried. They have no answer to compare.
 - **Batches:** day 4 ran two batches on 6 Dec (tickets 50–79), day 5 a batch of 10 (tickets 80–89), day 6 tickets 90–104, and day 7 tickets 105–119. Tickets 0–119 were each sent exactly once.
 
-**Early signal, not a conclusion:** the small model matches the large one on almost every classification, but fails repeatedly on one specific kind of ticket (a delivery story with a refund request): 3 of 8 there, 0 of 89 elsewhere. It loses on 15 of 17 decided reply drafts.
+**Early signal, not a conclusion:** the small model matches the large one on almost every classification, but fails repeatedly on one specific kind of ticket (a delivery story with a refund request): 3 of 8 there, 0 of 89 elsewhere. It loses on 22 of 25 decided reply drafts, and a person checking a blind sample agreed (17 of 20 worse).
 
 ## Results (pending)
 
@@ -62,7 +78,7 @@ LLM routers send easy requests to cheap models to save money. Is a small, cheap 
 | ticket_triage | | | | |
 | reply_draft | | | | |
 
-Judge vs human: ___ of ___ agreed, Cohen's kappa ___.
+Judge vs human: 15 of 17 agreed (88%), Cohen's kappa 0.43 (see "Judge vs human" above).
 
 ## Limits (read before quoting any number)
 
