@@ -1,7 +1,7 @@
 # Finding: is a 1.7B model safe for support-ticket work?
 
-**Status: in progress. The numbers below are interim and will change; nothing here is a conclusion yet.**
-Last updated: 10 Dec 2026, after day 8 (the first replies-only batch) and the judge-vs-human check.
+**Status: audit data complete, not yet reviewed.** The results and conclusion below are final for this workload, pending an outside review.
+Last updated: 11 Dec 2026. 144 finished tasks, 3–11 Dec 2026.
 
 ## The question
 
@@ -33,14 +33,14 @@ LLM routers send easy requests to cheap models to save money. Is a small, cheap 
    - **UNKNOWN** otherwise, including fewer than 30 verdicts.
 5. **The judge itself is checked** against a person's labels (`scripts/judge_agreement.py`, Cohen's kappa) before its verdicts are relied on.
 
-## Interim results (days 1–8: 3–10 Dec 2026, 132 finished tasks)
+## How the data built up (3–11 Dec 2026, 144 finished tasks)
 
-| Task type | Verdicts | As good as reference | Worse | Uncertain | 95% CI | Call so far |
-|---|---|---|---|---|---|---|
-| ticket_triage | 97 | 94 (97%: 93 as good, 1 *better*) | 3 | 0 | 91.3% to 98.9% | UNKNOWN: with three misses, SAFE at the 95% bar is out of reach on the free tier |
-| reply_draft | 25 decided | 3 (all judged *better*) | 22 | 10 | 4.2% to 30.0% | UNKNOWN: fewer than 30 verdicts |
+| Task type | Verdicts | As good as reference | Worse | Uncertain | 95% CI |
+|---|---|---|---|---|---|
+| ticket_triage | 97 | 94 (97%: 93 as good, 1 *better*) | 3 | 0 | 91.3% to 98.9% |
+| reply_draft | 33 decided | 5 (all judged *better*) | 28 | 13 | 6.7% to 30.9% |
 
-- **Day 8 sent only reply drafts** (`--reply-share 1`, seed 43, tickets `wl-43-0` to `wl-43-11`), because the triage result had settled and replies still lacked verdicts. Those ticket IDs can't overlap the seed-42 tickets.
+- **Replies-only batches:** once the triage result had settled, reply drafts were sent on their own (`--reply-share 1`, seed 43, tickets `wl-43-0` to `wl-43-23`, on 10 Dec), with their last replays on 11 Dec. Those ticket IDs can't overlap the seed-42 tickets.
 
 ### Judge vs human
 
@@ -63,22 +63,31 @@ The person and the judge agree on the main result (the small model's replies are
 - **Two independent checks agree on all three misses** (`wl-42-42`, `wl-42-83`, `wl-42-108`): shadow sampling's judge marked each one *worse*, and the workload's ground truth separately reported each as `ticket_misrouted`. These are the only three misrouted signals.
 - **The reference model was wrong once, and the audit caught it.** For `wl-42-111`, *"My order arrived fine, but the receipt charges me for express shipping I did not choose."*, the correct category is **billing**. The 1.7B model said billing, the 550B model said **shipping**, and the judge rated the small model **better**. This is why the reference is treated as a baseline, not the truth.
 - **Ground truth for triage:** 94 of 97 correct. The delayed-signal rate is 3% of 97 tasks (95% CI 1% to 9%).
-- **Reply drafts:** the judge rated 3 of the 1.7B replies **better** than the 550B replies, in both answer orders. The other 22 decided replies were worse; 10 more were uncertain.
-- **Excluded from replay:** 11 calls that hit a short rate limit and were retried. They have no answer to compare.
+- **Reply drafts:** the judge rated 5 of the 1.7B replies **better** than the 550B replies, in both answer orders. The other 28 decided replies were worse; 13 more were uncertain.
+- **Excluded from replay:** 16 calls that hit a short rate limit and were retried. They have no answer to compare.
 - **Batches:** day 4 ran two batches on 6 Dec (tickets 50–79), day 5 a batch of 10 (tickets 80–89), day 6 tickets 90–104, and day 7 tickets 105–119. Tickets 0–119 were each sent exactly once.
 
-**Early signal, not a conclusion:** the small model matches the large one on almost every classification, but fails repeatedly on one specific kind of ticket (a delivery story with a refund request): 3 of 8 there, 0 of 89 elsewhere. It loses on 22 of 25 decided reply drafts, and a person checking a blind sample agreed (17 of 20 worse).
+**Early signal, not a conclusion:** the small model matches the large one on almost every classification, but fails repeatedly on one specific kind of ticket (a delivery story with a refund request): 3 of 8 there, 0 of 89 elsewhere. It loses on 28 of 33 decided reply drafts, and a person checking a blind sample agreed (17 of 20 worse).
 
-## Results (pending)
+## Results
 
-*To fill in when the audit finishes: final table, the SAFE/RISKY/UNKNOWN call per task type, and the judge-agreement kappa.*
-
-| Task type | Verdicts | As-good rate | 95% CI | Call |
+| Task type | Verdicts | As-good rate | 95% CI | Call (5% tolerance) |
 |---|---|---|---|---|
-| ticket_triage | | | | |
-| reply_draft | | | | |
+| ticket_triage | 97 | 97% | 91.3% to 98.9% | **UNKNOWN**: very close to the large model, but not proven within 5% |
+| reply_draft | 33 decided (+13 uncertain) | 15% | 6.7% to 30.9% | **RISKY**: pin to a stronger model |
 
-Judge vs human: 15 of 17 agreed (88%), Cohen's kappa 0.43 (see "Judge vs human" above).
+Judge vs human: 15 of 17 agreed (88%), Cohen's kappa 0.43. The person rated the small model's answer worse in 17 of 20 pairs (see "Judge vs human" above).
+
+## Conclusion
+
+On this support-ticket workload, sending everything to a 1.7B model instead of a 550B model is **not one decision but two**:
+
+1. **Classifying tickets:** the small model matched the large one 97% of the time (95% CI 91–99%). That's close, but it **can't be called safe at a 5% tolerance**. Its misses weren't random: **all 3** were the same kind of ticket, a delivery story that asks for a refund (wrong 3 times out of 8, against 0 out of 89 on every other ticket). A router dashboard showing "97% accurate" would hide that a whole ticket type is being misrouted. Once, the small model was right where the large one was wrong.
+2. **Writing replies:** the small model's reply was as good or better only **15%** of the time (95% CI 7–31%). That is **RISKY**, and a person checking a blind sample agreed (worse in 17 of 20).
+
+**What a team should do with this:** routing ticket *classification* to the small model is close to safe, but should be checked on the delivery-story refund pattern before relying on it. *Writing replies* should stay on the stronger model.
+
+**What this shows about RouteAudit:** a single average would have hidden both results. Per-task-type calls with confidence intervals, two independent checks agreeing on every triage miss, and a judge that is itself checked against a person are what turn "the cheap model seems fine" into evidence a team can act on.
 
 ## Limits (read before quoting any number)
 
