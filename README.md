@@ -5,7 +5,7 @@
 
 LLM routers (like Tokenless, Conifer or OpenRouter's auto router) promise to cut inference costs by sending each request to the cheapest model that can handle it. RouteAudit sits between your app and the router, logs every call, and checks whether those savings are real once you count the costs routers hide.
 
-> Status: early and experimental. Built as a learning project and tested so far on free OpenRouter models and a mini router of my own. Findings below come from my own test logs, not from production traffic.
+> Status: early and experimental. Built as a learning project and tested on free OpenRouter models, a real router (`openrouter/free`) and a mini router of my own. Findings below come from my own test runs on generated tickets, not from production traffic.
 
 ---
 
@@ -62,7 +62,20 @@ your app  ──►  RouteAudit proxy  ──►  router (OpenRouter / Tokenless
 
 ## Findings so far
 
-**In progress:** a free audit of a 1.7B model vs a 550B model on support-ticket work. The method, interim numbers and limits are in [docs/FINDING.md](docs/FINDING.md). The comparison with existing tools (Langfuse, Phoenix) is in [docs/WEEK0.md](docs/WEEK0.md).
+### Main finding: a 1.7B model vs a 550B model on support tickets (Dec 2026, $0, not yet reviewed)
+
+144 generated support tickets were sent to `liquid/lfm-3-1.7b:free` through RouteAudit and compared against `nvidia/nemotron-3-ultra-550b-a55b:free`:
+
+| Task | As good as the 550B model | 95% CI | Call (5% tolerance) |
+|---|---|---|---|
+| Classifying tickets | 97% (94 of 97) | 91% to 99% | UNKNOWN: close, but not proven safe |
+| Writing replies | 15% (5 of 33) | 7% to 31% | **RISKY**: keep on a stronger model |
+
+- **The misses weren't random.** All 3 classification misses were the same kind of ticket: a delivery story that asks for a refund (wrong 3 times out of 8, against 0 out of 89 elsewhere). A "97% accurate" average hides that.
+- **Two independent checks agreed on every miss:** shadow sampling, and the ground-truth "misrouted" signal.
+- **A person checking a blind sample** agreed with the judge model on 15 of 17 decided pairs (Cohen's kappa 0.43), and rated the small model's answer worse in 17 of 20.
+
+Full method, numbers and limits: [docs/FINDING.md](docs/FINDING.md). A hands-on comparison with Arize Phoenix (none of RouteAudit's four questions built in) is in [docs/WEEK0.md](docs/WEEK0.md).
 
 From my own earlier test runs (free OpenRouter models, small sample, so treat these as signals, not conclusions):
 
