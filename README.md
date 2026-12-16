@@ -1,5 +1,6 @@
 # RouteAudit
 
+[![tests](https://github.com/maaz098123/RouteAudit/actions/workflows/tests.yml/badge.svg)](https://github.com/maaz098123/RouteAudit/actions/workflows/tests.yml) [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **An open-source, vendor-neutral audit tool for LLM routers.**
 
@@ -348,3 +349,7 @@ Limits these tests found, which are not fixed yet:
 ## Author
 
 Built by Maaz ([@maaz098123](https://github.com/maaz098123)), Computer Science student in Malaysia. Feedback and issues are welcome, especially from teams running LLM routers in production.
+
+## License
+
+MIT: see [LICENSE](LICENSE). You may use, copy and change RouteAudit freely, including commercially, as long as the license notice is kept.
