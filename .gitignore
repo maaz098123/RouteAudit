@@ -5,3 +5,4 @@ __pycache__/
 *.db-wal
 *.db-shm
 judge_sample*.csv
+outreach/

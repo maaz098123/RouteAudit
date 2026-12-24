@@ -63,20 +63,20 @@ your app  ──►  RouteAudit proxy  ──►  router (OpenRouter / Tokenless
 
 ## Findings so far
 
-### Main finding: a 1.7B model vs a 550B model on support tickets (Dec 2026, $0, not yet reviewed)
+### Main finding: a 1.7B model vs a 550B model on support tickets (Dec 2026, $0, not independently reviewed)
 
 144 generated support tickets were sent to `liquid/lfm-3-1.7b:free` through RouteAudit and compared against `nvidia/nemotron-3-ultra-550b-a55b:free`:
 
-| Task | As good as the 550B model | 95% CI | Call (5% tolerance) |
-|---|---|---|---|
-| Classifying tickets | 97% (94 of 97) | 91% to 99% | UNKNOWN: close, but not proven safe |
-| Writing replies | 15% (5 of 33) | 7% to 31% | **RISKY**: keep on a stronger model |
+| Task | As good as the 550B model | Call (5% tolerance) |
+|---|---|---|
+| Classifying tickets | 94 of 97 (97%) | UNKNOWN: close, but not proven safe |
+| Writing replies | 5 of 46 (28 worse, 13 uncertain) | **RISKY**: keep on a stronger model |
 
-- **The misses weren't random.** All 3 classification misses were the same kind of ticket: a delivery story that asks for a refund (wrong 3 times out of 8, against 0 out of 89 elsewhere). A "97% accurate" average hides that.
-- **Two independent checks agreed on every miss:** shadow sampling, and the ground-truth "misrouted" signal.
-- **A person checking a blind sample** agreed with the judge model on 15 of 17 decided pairs (Cohen's kappa 0.43), and rated the small model's answer worse in 17 of 20.
+- **The misses had a pattern.** All 3 classification misses came from one ticket template: a delivery story that asks for a refund (3 wrong out of 8). An average alone hides that.
+- **The replies call is robust:** it stays RISKY even if every uncertain reply is counted as good.
+- **Main limits:** the tickets come from only 30 templates, so many repeat; the judge is the same 550B model as the reference; and the human check is small (the author rated the small model's reply worse in 14 of 16 pairs).
 
-Full method, numbers and limits: [docs/FINDING.md](docs/FINDING.md). A hands-on comparison with Arize Phoenix (none of RouteAudit's four questions built in) is in [docs/WEEK0.md](docs/WEEK0.md).
+Full method, numbers and limits: [docs/FINDING.md](docs/FINDING.md).
 
 From my own earlier test runs (free OpenRouter models, small sample, so treat these as signals, not conclusions):
 

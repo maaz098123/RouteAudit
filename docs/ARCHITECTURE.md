@@ -234,6 +234,8 @@ Because each side uses the harder assumption, uncertain verdicts can never tip t
 | Audit costs money (1 replay + up to 2 judge calls per sampled call) | `--max`, `--max-usd`, audit spend reported separately |
 | The judge is biased (position, length, self-preference) | deterministic checks first, position swap, `uncertain` on disagreement, `judge_agreement.py` to check it against a person |
 | A weak judge marks most open-ended answers `uncertain` | seen live with a free judge model: use a strong judge for real audits |
+| The judge defaults to the reference model, which then grades its own answers | set `JUDGE_MODEL` to a different strong model |
+| Repeated or near-identical requests make the interval too narrow | not handled: the interval assumes independent requests |
 | The reference model is not "the truth" | reported as "as good as reference", never "correct" |
 | Model answers vary between runs, and models change | confidence intervals; replay time stored |
 | A single-step replay misses multi-turn effects | stated in the report; delayed outcomes (feature 4) will cover the task level |
